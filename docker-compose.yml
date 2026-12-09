@@ -29,7 +29,7 @@ services:
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env}
       - BIOAPI_URL=http://bioapi:8000
       - IPFS_ENDPOINT=http://ipfs:5001
-      - BLOCKCHAIN_RPC=${BLOCKCHAIN_RPC:-https://purechainnode.com}
+      - BLOCKCHAIN_RPC=${BLOCKCHAIN_RPC:-http://54.151.126.112:28550}
       - HTTP_READ_TIMEOUT_SEC=1200
       - HTTP_WRITE_TIMEOUT_SEC=1200
       - HTTP_IDLE_TIMEOUT_SEC=120
@@ -44,6 +44,39 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+
+  protchain-ui:
+    build:
+      context: ./protchain-ui
+      dockerfile: Dockerfile.prod
+      args:
+        # Baked into the client bundle — must be URLs the browser can reach.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8082}
+        NEXT_PUBLIC_IPFS_API_URL: ${NEXT_PUBLIC_IPFS_API_URL:-http://localhost:5001}
+        NEXT_PUBLIC_IPFS_GATEWAY_URL: ${NEXT_PUBLIC_IPFS_GATEWAY_URL:-http://localhost:8080}
+    container_name: protchain-ui
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8082}
+      - BIOAPI_URL=http://bioapi:8000
+      - IPFS_API_URL=http://ipfs:5001
+      - NEXT_PUBLIC_IPFS_API_URL=${NEXT_PUBLIC_IPFS_API_URL:-http://localhost:5001}
+      - NEXT_PUBLIC_IPFS_GATEWAY_URL=${NEXT_PUBLIC_IPFS_GATEWAY_URL:-http://localhost:8080}
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env}
+      - BLOCKCHAIN_RPC=${BLOCKCHAIN_RPC:-http://54.151.126.112:28550}
+      - BLOCKCHAIN_CHAIN_ID=${BLOCKCHAIN_CHAIN_ID:-20260831}
+      - WORKFLOW_TRACKER_ADDRESS=${WORKFLOW_TRACKER_ADDRESS:-}
+      - PRIVATE_KEY=${PRIVATE_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - WORKFLOW_BASE_PATH=/app/uploads
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./uploads:/app/uploads
+    depends_on:
+      - protchainapi
+      - bioapi
+    restart: unless-stopped
 
   bioapi:
     build:

@@ -346,7 +346,7 @@ def main():
     print("Starting Verifiable Drug Screening Workflow...")
     
     # Initialize with Purechain RPC endpoint
-    workflow = VerifiableDrugScreening("https://purechainnode.com:8547")
+    workflow = VerifiableDrugScreening("http://54.151.126.112:28550")
     
     # Connect to blockchain wallet by providing private key
     if not workflow.connect_wallet():

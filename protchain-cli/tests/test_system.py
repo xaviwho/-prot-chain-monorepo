@@ -21,11 +21,11 @@ class TestPurechainConnector(unittest.TestCase):
     """Tests for the blockchain connector module."""
     
     def setUp(self):
-        self.connector = PurechainConnector("https://purechainnode.com:8547")
+        self.connector = PurechainConnector("http://54.151.126.112:28550")
     
     def test_initialization(self):
         """Test connector initialization."""
-        self.assertEqual(self.connector.rpc_url, "https://purechainnode.com:8547")
+        self.assertEqual(self.connector.rpc_url, "http://54.151.126.112:28550")
         self.assertIsNone(self.connector.account)
     
     def test_calculate_hash(self):
@@ -154,7 +154,7 @@ class TestVerificationWorkflow(unittest.TestCase):
         self.mock_screening_class.return_value = self.mock_pipeline
         
         # Create workflow instance
-        self.workflow = VerifiableDrugScreening("https://purechainnode.com:8547")
+        self.workflow = VerifiableDrugScreening("http://54.151.126.112:28550")
     
     def tearDown(self):
         # Stop the patchers
@@ -259,7 +259,7 @@ class TestVerificationWorkflow(unittest.TestCase):
                 self.assertTrue(save_result)
                 
                 # Create new workflow and load results
-                new_workflow = VerifiableDrugScreening("https://purechainnode.com:8547")
+                new_workflow = VerifiableDrugScreening("http://54.151.126.112:28550")
                 load_result = new_workflow.load_results(file_path)
                 self.assertTrue(load_result)
                 
@@ -285,7 +285,7 @@ class TestPurechainIntegration(unittest.TestCase):
     @unittest.skip("Requires actual Purechain connection")
     def test_real_purechain_connection(self):
         """Test connecting to a real Purechain node."""
-        connector = PurechainConnector("https://purechainnode.com:8547")
+        connector = PurechainConnector("http://54.151.126.112:28550")
         self.assertTrue(connector.check_connection())
 
 

@@ -23,9 +23,9 @@ from modeling.advanced_docking_engine import AdvancedDockingEngine, create_docki
 from modeling.docking_engine import HybridScreening
 
 # Purechain configuration
-PURECHAIN_RPC_URL = "https://purechainnode.com:8547"
-PURECHAIN_CHAIN_ID = 900520900520
-PURECHAIN_CURRENCY = "PCC"
+PURECHAIN_RPC_URL = os.getenv("PURECHAIN_RPC_URL", "http://54.151.126.112:28550")
+PURECHAIN_CHAIN_ID = int(os.getenv("PURECHAIN_CHAIN_ID", "20260831"))
+PURECHAIN_CURRENCY = "PURE"
 
 class PureProtXCLI:
     """Main class for the PureProtX modular command-line interface."""

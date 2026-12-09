@@ -72,9 +72,10 @@ export async function GET(request, { params }) {
       }
     }
     
-    // If backend API fails or returns no binding sites, try to run the guaranteed method
-    
-    // Check if we have a processed PDB file
+    // No real binding sites available. Fail loudly rather than fabricating
+    // synthetic pockets — downstream screening/docking must run against real
+    // cavities only. (Previously fell back to /guaranteed-binding-sites, which
+    // generated random sites; that path has been removed.)
     const pdbPath = getWorkflowFilePath(id, 'processed.pdb');
     if (!fs.existsSync(pdbPath)) {
       return NextResponse.json(
@@ -82,25 +83,18 @@ export async function GET(request, { params }) {
         { status: 404 }
       );
     }
-    
-    // Run the guaranteed binding site detection
-    const guaranteedResponse = await fetch(`/api/workflow/${id}/guaranteed-binding-sites`, {
-      method: 'POST',
-    });
-    
-    if (guaranteedResponse.ok) {
-      const guaranteedData = await guaranteedResponse.json();
-      return NextResponse.json(guaranteedData);
-    }
-    
-    // If all methods fail, return an error
+
     return NextResponse.json(
-      { error: 'No binding sites found. Please try a different protein structure.' },
+      {
+        error:
+          'No binding sites were detected for this structure. Run binding-site analysis, or try a different protein structure.',
+      },
       { status: 404 }
     );
   } catch (error) {
+    console.error(`binding-sites GET failed for workflow ${id}:`, error);
     return NextResponse.json(
-      { error: error.message || 'Failed to fetch binding sites' },
+      { error: 'Failed to fetch binding sites' },
       { status: 500 }
     );
   }

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { readBlockchainJson } from '../../../../utils/blockchainCommit';
+import { PURECHAIN_RPC_URL, PURECHAIN_CHAIN_ID } from '../../../../lib/chainConfig';
 
-const PURECHAIN_RPC_URL = process.env.BLOCKCHAIN_RPC || 'https://purechainnode.com';
 const IPFS_API_URL = process.env.IPFS_API_URL || 'http://localhost:5001';
 
 export async function POST(request) {
@@ -34,7 +34,16 @@ export async function POST(request) {
 
     // Verify blockchain transaction via RPC
     let blockchainResult = null;
-    if (txHash) {
+    // Records without a chainId predate the move to PureChain Besu
+    // (chain 20260831) and live on the retired network.
+    const recordChainId = stageData ? (stageData.chainId ?? null) : PURECHAIN_CHAIN_ID;
+    if (txHash && recordChainId !== PURECHAIN_CHAIN_ID) {
+      blockchainResult = {
+        transactionHash: txHash,
+        verified: false,
+        error: `Recorded on ${recordChainId === null ? 'the retired PureChain network' : `chain ${recordChainId}`}, not chain ${PURECHAIN_CHAIN_ID}; cannot be checked here`,
+      };
+    } else if (txHash) {
       try {
         const receiptResponse = await fetch(PURECHAIN_RPC_URL, {
           method: 'POST',
@@ -55,7 +64,8 @@ export async function POST(request) {
             blockNumber: receiptData.result.blockNumber,
             gasUsed: receiptData.result.gasUsed,
             status: receiptData.result.status,
-            verified: true,
+            // A receipt alone is not proof: status 0x0 means the call reverted.
+            verified: receiptData.result.status === '0x1',
           };
         }
       } catch (err) {

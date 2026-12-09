@@ -92,7 +92,7 @@ def deploy_contract(rpc_url: str, chain_id: int, private_key: str = None, abi: d
         'from': account_address,
         'nonce': nonce,
         'gas': 3000000,  # Generous gas limit for deployment
-        'gasPrice': w3.to_wei('20', 'gwei'),  # Standard gas price for local testnet
+        'gasPrice': w3.eth.gas_price,  # 0 on PureChain; the node's suggested price elsewhere
         'chainId': chain_id
     })
 
@@ -166,3 +166,7 @@ def main():
             save_deployment_info(contract_address, abi, args.output_path)
     except Exception as e:
         print(f"\nAn error occurred during deployment: {e}")
+
+
+if __name__ == "__main__":
+    main()

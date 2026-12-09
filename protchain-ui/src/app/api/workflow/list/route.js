@@ -7,8 +7,7 @@ export async function GET(request) {
     const headers = { 'Content-Type': 'application/json' };
     if (authHeader) headers['Authorization'] = authHeader;
 
-    // Call the bioapi endpoint
-    const res = await fetch(`${apiUrl}/api/v1/workflows/templates`, {
+    const res = await fetch(`${apiUrl}/api/v1/workflow-templates`, {
       headers,
     });
 

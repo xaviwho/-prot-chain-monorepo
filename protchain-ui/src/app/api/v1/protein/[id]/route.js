@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8082';
+// Structure analysis lives on bioapi (:8000), not the Go API (:8082).
+const BIOAPI_URL = process.env.BIOAPI_URL || 'http://127.0.0.1:8000';
 const IPFS_API_URL = process.env.NEXT_PUBLIC_IPFS_API_URL || 'http://localhost:5001';
 const IPFS_GATEWAY = process.env.NEXT_PUBLIC_IPFS_GATEWAY_URL || process.env.NEXT_PUBLIC_IPFS_GATEWAY || 'http://localhost:8080';
 
@@ -129,7 +130,7 @@ export async function GET(request, context) {
 
         // Optionally enrich with BioAPI (non-blocking, don't fail if unavailable)
         try {
-            const bioApiResponse = await fetch(`${API_URL}/api/v1/structure/workflows/ad-hoc-analysis/structure`, {
+            const bioApiResponse = await fetch(`${BIOAPI_URL}/api/v1/structure/workflows/ad-hoc-analysis/structure`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ pdb_id: pdbId, structure_data: pdbFile }),

@@ -144,8 +144,11 @@ func main() {
 			workflows.GET("/:id/binding-sites", workflowHandler.GetWorkflowBindingSites)
 			workflows.POST("/:id/binding-site-analysis", workflowHandler.StartBindingSiteAnalysis)
 			workflows.POST("/:id/structure", workflowHandler.ProcessStructure)
-			workflows.GET("/templates", workflowHandler.GetWorkflowTemplates)
 		}
+
+		// Registered outside the /workflows group: a static "templates" segment
+		// there would collide with the ":id" wildcard and panic the router.
+		protected.GET("/workflow-templates", workflowHandler.GetWorkflowTemplates)
 
 		// Bioinformatics processing routes
 		screening := protected.Group("/screening")

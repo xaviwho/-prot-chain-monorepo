@@ -77,16 +77,18 @@ IPFS_ADDRESS="/ip4/0.0.0.0/tcp/5001"
 JWT_KEY="your-jwt-secret"
 
 # PureChain Configuration
-PURECHAIN_RPC_URL="https://purechainnode.com"
-PURECHAIN_ID="900520900520"
+PURECHAIN_RPC_URL="http://54.151.126.112:28550"
+PURECHAIN_ID="20260831"
 
 # Smart Contract Addresses
-WORKFLOW_CONTRACT_ADDRESS="0xAA3DFc054293Dd3731892A1Ba0366D6e6FB1Ee51"
+WORKFLOW_CONTRACT_ADDRESS="<address printed by scripts/deploy-workflow-tracker.mjs>"
 SIGNER_PRIVATE_KEY="your-private-key"
 
 # protchain-ui/.env.local
 NEXT_PUBLIC_API_URL=http://localhost:8000
-WORKFLOW_TRACKER_ADDRESS=0xAA3DFc054293Dd3731892A1Ba0366D6e6FB1Ee51
+BLOCKCHAIN_RPC=http://54.151.126.112:28550
+BLOCKCHAIN_CHAIN_ID=20260831
+WORKFLOW_TRACKER_ADDRESS=<address printed by scripts/deploy-workflow-tracker.mjs>
 PRIVATE_KEY=your-private-key
 ```
 
@@ -230,9 +232,21 @@ python -m pytest
 
 ### PureChain Network
 
-- **RPC URL**: https://purechainnode.com
-- **Chain ID**: 900520900520
-- **Smart Contract**: WorkflowTracker at `0xAA3DFc054293Dd3731892A1Ba0366D6e6FB1Ee51`
+PureChain runs on Hyperledger Besu with QBFT consensus (4 validators + 2 standbys, automatic validator recovery via PoA²-Q). Blocks are final once included.
+
+- **RPC URL**: http://54.151.126.112:28550 (public; 20 requests/s per IP, 10 calls per batch, 50M gas per `eth_call`)
+- **Chain ID**: 20260831 (`0x13527df`)
+- **Gas price / base fee**: 0 — new accounts need no funds
+- **EVM**: Osaka rules; Solidity ≥ 0.8.31 works with default settings
+- **Smart Contract**: WorkflowTracker, source in `protchain-ui/contracts/WorkflowTracker.sol`. Deploy it with:
+
+```bash
+cd protchain-ui
+node scripts/deploy-workflow-tracker.mjs --dry-run   # compile + gas estimate, sends nothing
+DEPLOYER_PRIVATE_KEY=... node scripts/deploy-workflow-tracker.mjs
+```
+
+The script prints the address to set as `WORKFLOW_TRACKER_ADDRESS` and writes it to `deployments/purechain-besu/WorkflowTracker.json`. Only the deployer (owner) and accounts it adds with `setWriter` can commit results.
 
 ### Smart Contract Functions
 

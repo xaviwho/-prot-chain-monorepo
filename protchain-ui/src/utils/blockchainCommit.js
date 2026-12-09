@@ -13,11 +13,13 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { ethers } from 'ethers';
 import { getWorkflowPath, getWorkflowFilePath } from './pathUtils';
+import { PURECHAIN_CHAIN_ID, ZERO_FEE_OVERRIDES, getPureChainProvider } from '../lib/chainConfig';
 
 // ── Configuration ──────────────────────────────────────────────
 const IPFS_API_URL = process.env.NEXT_PUBLIC_IPFS_API_URL || 'http://localhost:5001';
-const PURECHAIN_RPC_URL = process.env.BLOCKCHAIN_RPC || 'https://purechainnode.com';
-const CHAIN_ID = 900520900520;
+// How long to wait for a block after broadcasting. QBFT blocks every 2 s
+// under load and are final once included, so 60 s is generous.
+const TX_WAIT_TIMEOUT_MS = 60_000;
 const WORKFLOW_TRACKER_ADDRESS = process.env.WORKFLOW_TRACKER_ADDRESS;
 const PRIVATE_KEY = process.env.PRIVATE_KEY;
 
@@ -106,6 +108,7 @@ export async function commitStageToBlockchain(workflowId, stage, stageResults, r
       txHash,
       ipfsHash,
       resultsHash,
+      chainId: PURECHAIN_CHAIN_ID,
       blockNumber,
       timestamp,
       chain,
@@ -211,82 +214,36 @@ async function uploadToIPFS(jsonString) {
 }
 
 /**
- * Commit to PureChain using ethers.js with raw RPC fallback.
- * Extracted from the existing commit-results/route.js.
+ * Commit to PureChain (Besu, QBFT) via the WorkflowTracker contract.
+ *
+ * Gas is estimated by the node; fees are forced to zero. If sending fails,
+ * nothing was broadcast and the error propagates. If sending succeeds but the
+ * receipt does not arrive in time, the hash is returned with blockNumber
+ * 'pending' — the transaction is never re-sent, which would duplicate it.
+ * A reverted transaction (receipt status 0) throws, so it is never recorded
+ * as committed.
  */
 async function commitToChain(workflowId, stage, ipfsHash, resultsHash) {
-  const provider = new ethers.providers.JsonRpcProvider(PURECHAIN_RPC_URL);
+  const provider = getPureChainProvider();
   const wallet = new ethers.Wallet(PRIVATE_KEY, provider);
   const contract = new ethers.Contract(WORKFLOW_TRACKER_ADDRESS, WORKFLOW_TRACKER_ABI, wallet);
 
-  let txHash;
-  let blockNumber;
+  const tx = await contract.commitResults(workflowId, stage, ipfsHash, resultsHash, ZERO_FEE_OVERRIDES);
 
   try {
-    // Primary: ethers.js contract call
-    const tx = await contract.commitResults(workflowId, stage, ipfsHash, resultsHash);
-    const receipt = await tx.wait();
-    txHash = tx.hash;
-    blockNumber = receipt.blockNumber;
-  } catch (ethersError) {
-    // Fallback: raw RPC if ethers.js network detection fails on PureChain
-    const contractInterface = new ethers.utils.Interface(WORKFLOW_TRACKER_ABI);
-    const txData = contractInterface.encodeFunctionData('commitResults', [
-      workflowId,
-      stage,
-      ipfsHash,
-      resultsHash,
-    ]);
-
-    const nonceResponse = await fetch(PURECHAIN_RPC_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        method: 'eth_getTransactionCount',
-        params: [wallet.address, 'latest'],
-        id: 1,
-      }),
-    });
-
-    const nonceResult = await nonceResponse.json();
-    if (nonceResult.error) {
-      throw new Error(`Nonce RPC Error: ${nonceResult.error.message}`);
+    // QBFT has immediate finality: one confirmation is final.
+    const receipt = await provider.waitForTransaction(tx.hash, 1, TX_WAIT_TIMEOUT_MS);
+    if (receipt.status !== 1) {
+      throw new Error(`Transaction ${tx.hash} reverted in block ${receipt.blockNumber}`);
     }
-
-    const rawTx = {
-      to: WORKFLOW_TRACKER_ADDRESS,
-      data: txData,
-      value: '0x0',
-      chainId: CHAIN_ID,
-      gasLimit: '0x7530',
-      gasPrice: '0x0',
-      nonce: nonceResult.result,
-    };
-
-    const signedTx = await wallet.signTransaction(rawTx);
-
-    const rpcResponse = await fetch(PURECHAIN_RPC_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        method: 'eth_sendRawTransaction',
-        params: [signedTx],
-        id: 1,
-      }),
-    });
-
-    const rpcResult = await rpcResponse.json();
-    if (rpcResult.error) {
-      throw new Error(`RPC Error: ${rpcResult.error.message}`);
+    return { txHash: tx.hash, blockNumber: receipt.blockNumber };
+  } catch (error) {
+    if (error.code === ethers.errors.TIMEOUT) {
+      console.warn(`[blockchain] No receipt for ${tx.hash} after ${TX_WAIT_TIMEOUT_MS / 1000}s; recording as pending`);
+      return { txHash: tx.hash, blockNumber: 'pending' };
     }
-
-    txHash = rpcResult.result;
-    blockNumber = 'pending';
+    throw error;
   }
-
-  return { txHash, blockNumber };
 }
 
 /**

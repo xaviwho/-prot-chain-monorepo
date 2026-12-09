@@ -1,37 +1,32 @@
 {
-  "contract_address": "0x418f3aC3465FC704d0685fcAC14fE51802A9E36E",
+  "contract_address": "0xEb009143293acA35AEbFb2599e86eCaec081e92c",
   "abi": [
     {
-      "inputs": [
-        {"internalType": "bytes32", "name": "resultHash", "type": "bytes32"},
-        {"internalType": "bytes32", "name": "moleculeDataHash", "type": "bytes32"},
-        {"internalType": "string", "name": "moleculeId", "type": "string"}
-      ],
-      "name": "recordScreeningResult",
-      "outputs": [{"internalType": "bytes32", "name": "resultId", "type": "bytes32"}],
+      "inputs": [],
       "stateMutability": "nonpayable",
-      "type": "function"
-    },
-    {
-      "inputs": [{"internalType": "bytes32", "name": "resultId", "type": "bytes32"}],
-      "name": "getScreeningResult",
-      "outputs": [
-        {"internalType": "bytes32", "name": "resultHash", "type": "bytes32"},
-        {"internalType": "bytes32", "name": "moleculeDataHash", "type": "bytes32"},
-        {"internalType": "uint256", "name": "timestamp", "type": "uint256"},
-        {"internalType": "address", "name": "researcher", "type": "address"},
-        {"internalType": "string", "name": "moleculeId", "type": "string"},
-        {"internalType": "bool", "name": "verified", "type": "bool"}
-      ],
-      "stateMutability": "view",
-      "type": "function"
+      "type": "constructor"
     },
     {
       "anonymous": false,
       "inputs": [
-        {"indexed": true, "internalType": "bytes32", "name": "resultId", "type": "bytes32"},
-        {"indexed": false, "internalType": "string", "name": "moleculeId", "type": "string"},
-        {"indexed": false, "internalType": "address", "name": "researcher", "type": "address"}
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "numericId",
+          "type": "uint256"
+        },
+        {
+          "indexed": true,
+          "internalType": "bytes32",
+          "name": "resultId",
+          "type": "bytes32"
+        },
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "researcher",
+          "type": "address"
+        }
       ],
       "name": "ResultRecorded",
       "type": "event"
@@ -39,16 +34,201 @@
     {
       "anonymous": false,
       "inputs": [
-        {"indexed": true, "internalType": "bytes32", "name": "resultId", "type": "bytes32"},
-        {"indexed": false, "internalType": "bool", "name": "verified", "type": "bool"}
+        {
+          "indexed": true,
+          "internalType": "uint256",
+          "name": "numericId",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "bool",
+          "name": "verified",
+          "type": "bool"
+        }
       ],
       "name": "ResultVerified",
       "type": "event"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "numericId",
+          "type": "uint256"
+        }
+      ],
+      "name": "getScreeningResult",
+      "outputs": [
+        {
+          "components": [
+            {
+              "internalType": "bytes32",
+              "name": "resultId",
+              "type": "bytes32"
+            },
+            {
+              "internalType": "address",
+              "name": "researcher",
+              "type": "address"
+            },
+            {
+              "internalType": "uint256",
+              "name": "timestamp",
+              "type": "uint256"
+            },
+            {
+              "internalType": "string",
+              "name": "moleculeId",
+              "type": "string"
+            },
+            {
+              "internalType": "bytes32",
+              "name": "moleculeDataHash",
+              "type": "bytes32"
+            },
+            {
+              "internalType": "bytes32",
+              "name": "resultHash",
+              "type": "bytes32"
+            },
+            {
+              "internalType": "bool",
+              "name": "verified",
+              "type": "bool"
+            }
+          ],
+          "internalType": "struct DrugScreeningVerifier.ScreeningResult",
+          "name": "",
+          "type": "tuple"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "owner",
+      "outputs": [
+        {
+          "internalType": "address",
+          "name": "",
+          "type": "address"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "bytes32",
+          "name": "resultHash",
+          "type": "bytes32"
+        },
+        {
+          "internalType": "bytes32",
+          "name": "moleculeDataHash",
+          "type": "bytes32"
+        },
+        {
+          "internalType": "string",
+          "name": "moleculeId",
+          "type": "string"
+        }
+      ],
+      "name": "recordScreeningResult",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "resultCount",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "name": "screeningResults",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "resultId",
+          "type": "bytes32"
+        },
+        {
+          "internalType": "address",
+          "name": "researcher",
+          "type": "address"
+        },
+        {
+          "internalType": "uint256",
+          "name": "timestamp",
+          "type": "uint256"
+        },
+        {
+          "internalType": "string",
+          "name": "moleculeId",
+          "type": "string"
+        },
+        {
+          "internalType": "bytes32",
+          "name": "moleculeDataHash",
+          "type": "bytes32"
+        },
+        {
+          "internalType": "bytes32",
+          "name": "resultHash",
+          "type": "bytes32"
+        },
+        {
+          "internalType": "bool",
+          "name": "verified",
+          "type": "bool"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "numericId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "bool",
+          "name": "verified",
+          "type": "bool"
+        }
+      ],
+      "name": "verifyResult",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
     }
   ],
-  "network": "purechain",
-  "chain_id": 900520900520,
-  "rpc_url": "https://purechainnode.com",
-  "deployment_timestamp": "2024-01-01T00:00:00Z",
-  "deployer": "PureProtX-CLI"
+  "network": "purechain-besu",
+  "chain_id": 20260831,
+  "rpc_url": "http://54.151.126.112:28550",
+  "deployment_timestamp": "2026-12-09T12:28:19.269Z",
+  "deployer": "0xBEEF7eFb4B3f3Fae7bCA577049B39AB313886725",
+  "transaction_hash": "0x10d713ad503ca91bc0a9ef25c9a99f9a4a776418b2cd801efd6921786f678617",
+  "block_number": 253431,
+  "compiler": "0.8.39+commit.ce47f2c8.Emscripten.clang"
 }

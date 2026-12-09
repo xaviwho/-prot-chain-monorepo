@@ -116,29 +116,27 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: 'Workflow ID is required' }, { status: 400 });
     }
 
-    // Try to update workflow in the backend API
-    try {
-      const backendResponse = await fetch(`http://localhost:8080/api/v1/workflows/${id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      });
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8082';
+    const authHeader = request.headers.get('authorization');
+    const headers = { 'Content-Type': 'application/json' };
+    if (authHeader) headers['Authorization'] = authHeader;
 
-      if (backendResponse.ok) {
-        const updatedWorkflow = await backendResponse.json();
-        return NextResponse.json(updatedWorkflow);
-      }
-    } catch (backendError) {
+    const backendResponse = await fetch(`${apiUrl}/api/v1/workflows/${id}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(body),
+    });
+
+    const text = await backendResponse.text();
+    let json;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch (_) {
+      json = { error: text || 'Invalid JSON response from backend' };
     }
 
-    // Fallback: Return the updated data (in a real app, you'd save to a database)
-    return NextResponse.json({
-      id: id,
-      ...body,
-      updated_at: new Date().toISOString(),
-    });
+    // Surface the backend's status rather than masking a failure as success.
+    return NextResponse.json(json, { status: backendResponse.status });
 
   } catch (error) {
     return NextResponse.json(

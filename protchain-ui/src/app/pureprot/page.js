@@ -361,7 +361,7 @@ function PureProtPageContent() {
               <SecurityIcon sx={{ fontSize: 40, color: '#e65100', mb: 1 }} />
               <Typography variant="h6" gutterBottom>Blockchain Layer</Typography>
               <Typography variant="body2" color="text.secondary">
-                PureChain PoA network (Chain ID 900520900520, zero gas fees).
+                PureChain network on Hyperledger Besu (QBFT, Chain ID 20260831, zero gas fees).
                 DrugScreeningVerifier smart contract with SHA-256 hash chains for full audit trail.
               </Typography>
             </Box>
@@ -638,7 +638,7 @@ python PureProt.py verify "BRAF_screen_1234567890"`}
             <Typography variant="subtitle1" gutterBottom sx={{ fontWeight: 'bold' }}>
               Unified Blockchain Infrastructure
             </Typography>
-            Both PureProt CLI and ProtChain web platform use the same PureChain blockchain (Chain ID 900520900520)
+            Both PureProt CLI and ProtChain web platform use the same PureChain blockchain (Chain ID 20260831)
             for result verification, ensuring seamless interoperability between command-line and web-based workflows.
           </Alert>
 

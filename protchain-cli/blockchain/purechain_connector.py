@@ -24,14 +24,14 @@ class PurechainConnector:
     
     # Official PureChain Network Configuration
     PURECHAIN_TESTNET = {
-        'rpc_url': 'https://purechainnode.com:8547',
-        'chain_id': 900520900520,
+        'rpc_url': 'http://54.151.126.112:28550',
+        'chain_id': 20260831,
         'gas_price': 0  # Zero gas fees!
     }
     
     PURECHAIN_MAINNET = {
-        'rpc_url': 'https://purechainnode.com:8547',
-        'chain_id': 900520900520,
+        'rpc_url': 'http://54.151.126.112:28550',
+        'chain_id': 20260831,
         'gas_price': 0  # Zero gas fees!
     }
 
@@ -62,7 +62,7 @@ class PurechainConnector:
             # Custom or local configuration
             self.rpc_url = rpc_url or 'http://127.0.0.1:8545'
             self.chain_id = chain_id or 1337
-            self.gas_price = 0 if 'purechainnode.com' in (rpc_url or '') else 20000000000  # 20 gwei for non-PureChain
+            self.gas_price = 0 if self.chain_id == self.PURECHAIN_TESTNET['chain_id'] else 20000000000  # 20 gwei for non-PureChain
         
         self.contract_address = contract_address
         self.private_key = private_key
@@ -72,7 +72,7 @@ class PurechainConnector:
         self.wallet_address = None
         self.tx_lock = threading.Lock()
         self.dev_mode = (self.chain_id == 1337) or ('127.0.0.1' in self.rpc_url) or ('localhost' in self.rpc_url)
-        self.is_purechain = 'purechainnode.com' in self.rpc_url
+        self.is_purechain = self.chain_id == self.PURECHAIN_TESTNET['chain_id']
         
         # Set up Web3
         try:
@@ -218,7 +218,8 @@ class PurechainConnector:
 
                 return {
                     "success": True, 
-                    "tx_hash": tx_hash.hex(), 
+                    # to_hex always includes the 0x prefix; HexBytes.hex() drops it from hexbytes 1.0 (web3 >= 7)
+                    "tx_hash": self.w3.to_hex(tx_hash),
                     "block_number": receipt.blockNumber, 
                     "gas_used": receipt.gasUsed, 
                     "numeric_id": numeric_id,

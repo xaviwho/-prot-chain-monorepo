@@ -44,8 +44,10 @@ export async function POST(request) {
       });
     }
     
-    // Check if the workflow directory exists locally
-    const uploadsDir = path.join(process.cwd(), '..', '..', '..', '..', 'uploads');
+    // Check if the workflow directory exists locally.
+    // uploads/ lives one level up from the Next.js project root (matches
+    // getWorkflowBasePath in utils/pathUtils and the benchmark branch above).
+    const uploadsDir = path.join(process.cwd(), '..', 'uploads');
     const structuresDir = path.join(uploadsDir, 'structures');
     const workflowDir = path.join(structuresDir, workflowId);
     
@@ -79,22 +81,15 @@ export async function POST(request) {
       }
     }
     
-    // Create complete WSL-compatible path for the backend
-    const wslPath = `/mnt/c/Users/NSL/Downloads/prot-chain/uploads/structures/${workflowId}`;
-    
-    
-    // Create a properly formatted workflow object for the backend
+    // Create a properly formatted workflow object for the backend.
+    // Note: no host filesystem paths are sent — the backend stores results by
+    // workflow_id and does not consume caller-side path hints.
     const workflowData = {
       name: workflowName || `Workflow ${workflowId.substring(0, 8)}`,
       template: 'structure-preparation',
       parameters: {
         workflow_id: workflowId,
         pdb_content: pdbContent,
-        // Include path information for both Windows and WSL
-        paths: {
-          windows_path: workflowDir,
-          wsl_path: wslPath
-        }
       },
       // Important: Include the results in the expected format
       results: {

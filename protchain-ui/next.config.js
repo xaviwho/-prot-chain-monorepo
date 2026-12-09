@@ -1,6 +1,12 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+
+  // Required by Dockerfile.prod, which copies .next/standalone.
+  // Keep this here: Next resolves next.config.js before next.config.mjs, so a
+  // second config file would be silently ignored.
+  output: 'standalone',
+
   async rewrites() {
     return [
       // This rule ensures that requests to our local API route are handled by Next.js

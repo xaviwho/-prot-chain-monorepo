@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8082';
+// Cavity detection lives on bioapi (:8000), not the Go API (:8082).
+const BIOAPI_URL = process.env.BIOAPI_URL || 'http://127.0.0.1:8000';
 
 export async function GET(request, { params }) {
     const { id } = params;
@@ -27,7 +28,7 @@ export async function GET(request, { params }) {
         }
 
         // Step 2: Call BioAPI for real geometric cavity detection
-        const response = await fetch(`${API_URL}/api/v1/structure/binding-sites/detect`, {
+        const bioApiResponse = await fetch(`${BIOAPI_URL}/api/v1/structure/binding-sites/detect`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',

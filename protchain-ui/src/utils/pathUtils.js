@@ -46,22 +46,65 @@ export function getWorkflowBasePath() {
 }
 
 /**
+ * Validates a workflow ID before it is used to build a filesystem path.
+ * Workflow IDs are UUIDs / short slugs, so we allow only alphanumerics,
+ * hyphens and underscores. This blocks path-traversal payloads such as
+ * "../../etc/passwd" reaching the filesystem helpers below.
+ *
+ * @param {string} workflowId - The workflow ID to validate
+ * @returns {string} - The validated workflow ID
+ * @throws {Error} - If the ID is missing or contains illegal characters
+ */
+export function assertValidWorkflowId(workflowId) {
+  if (typeof workflowId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(workflowId)) {
+    throw new Error('Invalid workflow ID');
+  }
+  return workflowId;
+}
+
+/**
+ * Validates a filename used within a workflow directory. Rejects anything
+ * with path separators or parent-directory references so callers cannot
+ * escape the workflow directory.
+ *
+ * @param {string} filename - The filename to validate
+ * @returns {string} - The validated filename
+ * @throws {Error} - If the filename is missing or attempts traversal
+ */
+export function assertValidFilename(filename) {
+  if (
+    typeof filename !== 'string' ||
+    filename.length === 0 ||
+    filename.includes('/') ||
+    filename.includes('\\') ||
+    filename.includes('\0') ||
+    filename === '.' ||
+    filename === '..'
+  ) {
+    throw new Error('Invalid filename');
+  }
+  return filename;
+}
+
+/**
  * Gets the full path to a workflow directory
- * 
+ *
  * @param {string} workflowId - The workflow ID
  * @returns {string} - Full path to the workflow directory
  */
 export function getWorkflowPath(workflowId) {
+  assertValidWorkflowId(workflowId);
   return joinPaths(getWorkflowBasePath(), workflowId);
 }
 
 /**
  * Gets the full path to a file within a workflow directory
- * 
+ *
  * @param {string} workflowId - The workflow ID
  * @param {string} filename - The filename
  * @returns {string} - Full path to the file
  */
 export function getWorkflowFilePath(workflowId, filename) {
+  assertValidFilename(filename);
   return joinPaths(getWorkflowPath(workflowId), filename);
 }

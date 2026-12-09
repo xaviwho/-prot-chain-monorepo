@@ -169,8 +169,11 @@ export async function POST(request) {
     const client = new Anthropic({ apiKey: ANTHROPIC_API_KEY });
 
     const response = await client.messages.create({
-      model: 'claude-sonnet-4-20250514',
-      max_tokens: (isImageFile || isBinaryFile) ? 4096 : fileContext ? 2048 : 1024,
+      model: 'claude-opus-5',
+      // Opus 5 thinks by default and max_tokens caps thinking + reply together,
+      // so these budgets are sized above what the reply alone needs.
+      max_tokens: (isImageFile || isBinaryFile) ? 16000 : fileContext ? 12000 : 8000,
+      output_config: { effort: 'medium' },
       system: SYSTEM_PROMPT,
       messages: messages,
     });
