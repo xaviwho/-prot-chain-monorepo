@@ -137,7 +137,9 @@ const DockingPoseViewer = ({ compound, workflowId, pdbId, onClose }) => {
 
   if (!compound) return null;
 
-  const vinaScore = compound.vina_score_kcal ?? compound.predicted_binding_affinity_kcal;
+  // Only a real Vina result is an affinity. The screening pre-filter's
+  // dimensionless score must never be shown here as kcal/mol.
+  const vinaScore = compound.vina_score_kcal;
   const poseIdx = compound.selected_pose_index ?? 0;
   const poseLabel = compound.all_poses_scores ? ` (Pose ${poseIdx + 1} of ${compound.all_poses_scores.length})` : '';
 

@@ -133,15 +133,45 @@ class OpenMMSimulator:
     # Ligand parameterisation
     # ------------------------------------------------------------------
     def parameterize_ligand(
-        self, smiles: str, mol_name: str = "LIG"
-    ) -> Tuple[Any, np.ndarray]:
+        self, smiles: str, mol_name: str = "LIG", pose_sdf: Optional[str] = None
+    ) -> Tuple[Any, np.ndarray, bool]:
         """
-        SMILES → RDKit 3D conformer → RDKit Mol object + coordinates.
+        Build the ligand for simulation.
+
+        If `pose_sdf` is supplied (the docked pose from the Vina stage), its
+        coordinates are used directly, so MD starts from the pose that docking
+        actually predicted. Without it, a fresh conformer is generated from
+        SMILES in an arbitrary orientation — which means the simulation is NOT
+        validating the docking result and will often start from a clashing
+        geometry.
 
         Returns:
-            (rdkit_mol, coords_angstrom) where coords is shape (n_atoms, 3)
+            (rdkit_mol, coords_angstrom, used_docked_pose)
         """
         Chem, AllChem = _import_rdkit()
+
+        if pose_sdf:
+            try:
+                posed = Chem.MolFromMolBlock(pose_sdf, removeHs=False)
+                if posed is None:
+                    raise ValueError("RDKit could not parse pose SDF")
+                posed = Chem.AddHs(posed, addCoords=True)
+                conf = posed.GetConformer()
+                coords = np.array([
+                    [conf.GetAtomPosition(i).x,
+                     conf.GetAtomPosition(i).y,
+                     conf.GetAtomPosition(i).z]
+                    for i in range(posed.GetNumAtoms())
+                ])
+                logger.info(f"{mol_name}: starting MD from the docked pose")
+                return posed, coords, True
+            except Exception as e:
+                # Do not fail the run, but make the downgrade visible: the
+                # result is no longer a validation of the docked pose.
+                logger.warning(
+                    f"{mol_name}: could not use docked pose ({e}); "
+                    f"generating a fresh conformer instead"
+                )
 
         mol = Chem.MolFromSmiles(smiles)
         if mol is None:
@@ -161,7 +191,7 @@ class OpenMMSimulator:
             for i in range(n_atoms)
         ])
 
-        return mol, coords
+        return mol, coords, False
 
     # ------------------------------------------------------------------
     # System building
@@ -174,6 +204,7 @@ class OpenMMSimulator:
         ligand_coords_angstrom: np.ndarray,
         pocket_center: Dict[str, float],
         temperature_kelvin: float = 300.0,
+        ligand_is_posed: bool = False,
     ) -> Dict[str, Any]:
         """
         Build an OpenMM System combining protein + ligand.
@@ -185,14 +216,19 @@ class OpenMMSimulator:
             system, topology, positions, integrator, simulation,
             protein_atom_count, ligand_atom_indices, ca_indices
         """
-        # Centre ligand on binding site
-        centroid = ligand_coords_angstrom.mean(axis=0)
-        center_arr = np.array([
-            pocket_center.get("x", 0),
-            pocket_center.get("y", 0),
-            pocket_center.get("z", 0),
-        ])
-        ligand_coords_angstrom = ligand_coords_angstrom + (center_arr - centroid)
+        # A docked pose is already expressed in the receptor's frame, so moving
+        # it would destroy the very geometry the simulation is meant to test.
+        # Only a freshly generated conformer needs placing in the pocket.
+        if ligand_is_posed:
+            logger.info("Keeping docked pose coordinates (no re-centring)")
+        else:
+            centroid = ligand_coords_angstrom.mean(axis=0)
+            center_arr = np.array([
+                pocket_center.get("x", 0),
+                pocket_center.get("y", 0),
+                pocket_center.get("z", 0),
+            ])
+            ligand_coords_angstrom = ligand_coords_angstrom + (center_arr - centroid)
 
         # Build force field with GBn2 implicit solvent
         ff = app.ForceField("amber14/protein.ff14SB.xml", "implicit/gbn2.xml")

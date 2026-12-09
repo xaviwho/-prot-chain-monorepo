@@ -668,8 +668,12 @@ class VinaDockingEngine:
                 top_compounds.append({
                     "name": entry["name"],
                     "smiles": entry["smiles"],
+                    # `vina_score_kcal` is the single canonical name for a real
+                    # binding free energy. The old `predicted_binding_affinity_kcal`
+                    # alias was dropped: the screening pre-filter used the same key
+                    # for a fabricated number, so consumers could not tell a Vina
+                    # result from a heuristic one.
                     "vina_score_kcal": entry["vina_score"],
-                    "predicted_binding_affinity_kcal": entry["vina_score"],
                     "all_poses_scores": all_scores,
                     "all_poses_sdf": entry.get("all_poses_sdf", []),
                     "score": self._normalize_vina_score(entry["vina_score"]),

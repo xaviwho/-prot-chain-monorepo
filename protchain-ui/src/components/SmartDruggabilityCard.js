@@ -101,7 +101,7 @@ function ScoreComparison({ original, ml, confidence }) {
 
       <Paper sx={{ p: 1.5, textAlign: 'center', flex: 1, minWidth: 120, border: '2px solid #7c4dff' }}>
         <Typography variant="caption" color="text.secondary">
-          ML Score
+          Descriptor Score
         </Typography>
         <Typography
           variant="h5"
@@ -125,13 +125,11 @@ function ScoreComparison({ original, ml, confidence }) {
           Confidence
         </Typography>
         <Typography variant="h5" sx={{ fontWeight: 'bold' }}>
-          {(confidence * 100).toFixed(0)}%
+          —
         </Typography>
-        <Chip
-          label={confidence >= 0.8 ? 'High' : confidence >= 0.6 ? 'Medium' : 'Low'}
-          size="small"
-          color={confidence >= 0.8 ? 'success' : confidence >= 0.6 ? 'warning' : 'error'}
-        />
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+          deterministic formula: no error estimate
+        </Typography>
       </Paper>
     </Box>
   );
@@ -182,13 +180,16 @@ export default function SmartDruggabilityCard({ bindingSites = [], pdbId }) {
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
         <AutoAwesome sx={{ color: '#7c4dff' }} />
         <Typography variant="h6" sx={{ fontWeight: 'bold' }}>
-          AI-Enhanced Druggability Scoring
+          Descriptor-Based Druggability Scoring
         </Typography>
       </Box>
 
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Uses machine learning (GradientBoosting) trained on published druggability criteria to
-        provide enhanced scoring beyond geometric analysis.
+        A transparent weighted sum of pocket descriptors (volume, hydrophobicity,
+        buriedness, depth, charge), with weights set from published druggability
+        criteria (Halgren 2009; Schmidtke &amp; Barril 2010). This is a heuristic for
+        triage, not a trained model — it has not been fitted to experimental
+        druggability data. Expand a row to see each term&apos;s contribution.
       </Typography>
 
       {!predictions && !loading && (
@@ -208,7 +209,7 @@ export default function SmartDruggabilityCard({ bindingSites = [], pdbId }) {
       {loading && (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, py: 3 }}>
           <CircularProgress size={24} sx={{ color: '#7c4dff' }} />
-          <Typography color="text.secondary">Running ML analysis on {bindingSites.length} binding sites...</Typography>
+          <Typography color="text.secondary">Scoring {bindingSites.length} binding sites...</Typography>
         </Box>
       )}
 
@@ -230,8 +231,8 @@ export default function SmartDruggabilityCard({ bindingSites = [], pdbId }) {
               <TableHead>
                 <TableRow>
                   <TableCell><strong>Site</strong></TableCell>
-                  <TableCell><strong>Original Score</strong></TableCell>
-                  <TableCell><strong>ML Score</strong></TableCell>
+                  <TableCell><strong>Geometric Score</strong></TableCell>
+                  <TableCell><strong>Descriptor Score</strong></TableCell>
                   <TableCell><strong>Confidence</strong></TableCell>
                   <TableCell><strong>Details</strong></TableCell>
                 </TableRow>
@@ -251,26 +252,30 @@ export default function SmartDruggabilityCard({ bindingSites = [], pdbId }) {
                               <TableCell>{pred.original_score?.toFixed(3) || 'N/A'}</TableCell>
                               <TableCell>
                                 <Chip
-                                  label={pred.ml_druggability_score?.toFixed(3)}
+                                  label={pred.druggability_score?.toFixed(3)}
                                   size="small"
                                   sx={{
                                     fontWeight: 'bold',
                                     backgroundColor:
-                                      pred.ml_druggability_score >= 0.7
+                                      pred.druggability_score >= 0.7
                                         ? '#e8f5e9'
-                                        : pred.ml_druggability_score >= 0.5
+                                        : pred.druggability_score >= 0.5
                                         ? '#fff3e0'
                                         : '#ffebee',
                                     color:
-                                      pred.ml_druggability_score >= 0.7
+                                      pred.druggability_score >= 0.7
                                         ? '#2e7d32'
-                                        : pred.ml_druggability_score >= 0.5
+                                        : pred.druggability_score >= 0.5
                                         ? '#e65100'
                                         : '#c62828',
                                   }}
                                 />
                               </TableCell>
-                              <TableCell>{(pred.confidence * 100).toFixed(0)}%</TableCell>
+                              <TableCell>
+                                <Typography variant="caption" color="text.secondary">
+                                  n/a
+                                </Typography>
+                              </TableCell>
                               <TableCell>
                                 <IconButton
                                   size="small"
@@ -288,7 +293,7 @@ export default function SmartDruggabilityCard({ bindingSites = [], pdbId }) {
                                   <Box sx={{ p: 2, backgroundColor: '#fafafa' }}>
                                     <ScoreComparison
                                       original={pred.original_score || 0}
-                                      ml={pred.ml_druggability_score || 0}
+                                      ml={pred.druggability_score || 0}
                                       confidence={pred.confidence || 0}
                                     />
                                     <Typography
@@ -316,7 +321,7 @@ export default function SmartDruggabilityCard({ bindingSites = [], pdbId }) {
                                                 : 1.0
                                             }
                                             importance={
-                                              pred.feature_importance?.[name] || 0
+                                              pred.term_weights?.[name] || 0
                                             }
                                           />
                                         )

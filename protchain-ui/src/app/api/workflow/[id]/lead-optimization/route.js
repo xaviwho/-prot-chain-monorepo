@@ -42,7 +42,10 @@ export async function POST(request, { params }) {
       compounds = mdData.compound_results.map((c) => ({
         name: c.compound_name || c.name,
         smiles: c.smiles,
-        docking_score: c.docking_score || c.binding_affinity,
+        // lead_optimization treats docking_score as a binding free energy in
+        // kcal/mol (more negative = more potent), so only real Vina output
+        // may be mapped here.
+        docking_score: c.vina_score_kcal ?? c.docking_score ?? null,
         stability_verdict: c.stability_verdict,
         interaction_energy: c.interaction_energy_kcal || c.interaction_energy,
       }));
@@ -51,7 +54,11 @@ export async function POST(request, { params }) {
       compounds = vsData.top_compounds.map((c) => ({
         name: c.name || c.compound_name,
         smiles: c.smiles,
-        docking_score: c.docking_score || c.binding_affinity || c.score,
+        // No Vina run yet: leave docking_score null rather than substituting
+        // the dimensionless pre-filter score, which is not an affinity and
+        // would invert the Pareto ranking (it is higher-is-better).
+        docking_score: c.vina_score_kcal ?? null,
+        prefilter_score: c.score ?? null,
       }));
     } else {
       return NextResponse.json({

@@ -177,6 +177,15 @@ def _hbond_energy(r: float, donor_Z: int, acceptor_Z: int) -> float:
 # MD Simulation Engine
 # ---------------------------------------------------------------------------
 
+class MDUnavailableError(RuntimeError):
+    """
+    Raised when genuine molecular dynamics cannot be run.
+
+    Exists so that an OpenMM failure surfaces to the caller instead of being
+    silently replaced by the analytical approximation, which is not MD.
+    """
+
+
 class MolecularDynamicsEngine:
     """
     Performs MD simulation and stability analysis of protein-ligand complexes.
@@ -205,8 +214,18 @@ class MolecularDynamicsEngine:
         temperature: float = DEFAULT_TEMPERATURE,
         n_steps: int = DEFAULT_N_STEPS,
         max_compounds: int = 10,
+        allow_analytical_fallback: bool = False,
     ) -> Dict[str, Any]:
-        """Run MD stability analysis for top compounds from virtual screening."""
+        """
+        Run MD stability analysis for top compounds from virtual screening.
+
+        Only the OpenMM path is molecular dynamics. The analytical path is a
+        rigid-receptor energy minimisation with a crude force field and is NOT
+        MD; it must never be substituted silently, because callers cannot tell
+        the difference from the numbers alone. If OpenMM is unavailable or
+        fails, this raises unless the caller explicitly opts in by passing
+        allow_analytical_fallback=True.
+        """
         if OPENMM_AVAILABLE:
             try:
                 return self._simulate_openmm(
@@ -214,7 +233,22 @@ class MolecularDynamicsEngine:
                     temperature, n_steps, max_compounds,
                 )
             except Exception as e:
-                logger.error(f"OpenMM simulation failed, falling back to analytical: {e}")
+                logger.error(f"OpenMM simulation failed: {e}")
+                if not allow_analytical_fallback:
+                    raise MDUnavailableError(
+                        f"Molecular dynamics failed: {e}. The analytical "
+                        f"approximation is not MD and was not substituted. "
+                        f"Re-run with allow_analytical_fallback=true to accept "
+                        f"an explicitly-labelled approximation instead."
+                    ) from e
+                logger.warning("Falling back to analytical approximation at caller's request")
+        elif not allow_analytical_fallback:
+            raise MDUnavailableError(
+                "OpenMM is not installed, so molecular dynamics cannot be run. "
+                "The analytical approximation is not MD and was not substituted. "
+                "Re-run with allow_analytical_fallback=true to accept an "
+                "explicitly-labelled approximation instead."
+            )
 
         return self._simulate_analytical(
             pdb_content, binding_site, top_compounds,
@@ -303,14 +337,19 @@ class MolecularDynamicsEngine:
             comp_start = time.time()
 
             try:
-                # Parameterise ligand
-                lig_mol, lig_coords = sim.parameterize_ligand(smiles, comp_name)
+                # Parameterise ligand, starting from the docked pose when the
+                # screening/docking stage produced one.
+                pose_sdf = comp.get("pose_sdf") or ""
+                lig_mol, lig_coords, used_docked_pose = sim.parameterize_ligand(
+                    smiles, comp_name, pose_sdf=pose_sdf
+                )
 
                 # Build combined system
                 sim_data = sim.build_system(
                     protein_top, protein_pos,
                     lig_mol, lig_coords,
                     center, temperature,
+                    ligand_is_posed=used_docked_pose,
                 )
 
                 # Run simulation
@@ -351,8 +390,21 @@ class MolecularDynamicsEngine:
                     final_lig_coords, lig_atomic_nums, pocket_residues,
                 )
                 final_energy = energy_breakdown["total_kcal"]
-                initial_energy = md_result["minimized_energy"]
+
+                # energy_change must compare like with like. The previous code
+                # subtracted OpenMM's ABSOLUTE system potential energy (whole
+                # solvated complex, thousands of kcal/mol) from the ligand-pocket
+                # INTERACTION energy, which is not a meaningful difference and
+                # fed straight into _classify_stability. Recompute the same
+                # interaction term on the minimised pose instead.
+                initial_breakdown = self._compute_energy_breakdown(
+                    minimized_lig_coords, lig_atomic_nums,
+                    pocket_coords, pocket_atomic_nums,
+                )
+                initial_energy = initial_breakdown["total_kcal"]
                 energy_change = final_energy - initial_energy
+                # Kept for reference, clearly labelled as a different quantity.
+                openmm_system_energy = md_result["minimized_energy"]
                 stability = self._classify_stability(
                     final_rmsd, final_energy, energy_change
                 )
@@ -362,16 +414,25 @@ class MolecularDynamicsEngine:
                     "smiles": smiles,
                     "status": "completed",
                     "rmsd_angstrom": round(final_rmsd, 4),
-                    "initial_energy_kcal": round(initial_energy, 3),
+                    # Both are ligand-pocket interaction energies, so their
+                    # difference is meaningful.
+                    "initial_interaction_energy_kcal": round(initial_energy, 3),
                     "interaction_energy_kcal": round(final_energy, 3),
                     "energy_change_kcal": round(energy_change, 3),
+                    # Absolute potential energy of the whole minimised system
+                    # from OpenMM. NOT comparable with the interaction energies
+                    # above; reported for provenance only.
+                    "openmm_minimized_system_energy_kcal": round(openmm_system_energy, 3),
                     "radius_of_gyration_angstrom": round(rg, 3),
                     "stability_verdict": stability,
+                    # Whether MD started from the docked pose. When false, the
+                    # ligand was re-embedded in an arbitrary orientation, so the
+                    # run does NOT validate the docking result.
+                    "started_from_docked_pose": used_docked_pose,
                     "energy_breakdown": energy_breakdown,
                     "residue_interactions": residue_interactions[:10],
                     "n_ligand_atoms": lig_mol.GetNumAtoms(),
                     "vina_score_kcal": comp.get("vina_score_kcal"),
-                    "predicted_binding_affinity_kcal": comp.get("predicted_binding_affinity_kcal"),
                     "category": comp.get("category", ""),
                     "molecular_weight": comp.get("molecular_weight", 0),
                 }
@@ -540,7 +601,7 @@ class MolecularDynamicsEngine:
             compound_results, trajectory_data,
             temperature, n_steps, center,
             pocket_atoms, pocket_residues, start_time,
-            method="physics_based_analytical_minimisation",
+            method="rigid_receptor_energy_minimisation",
         )
 
     # ==================================================================
@@ -556,7 +617,7 @@ class MolecularDynamicsEngine:
         pocket_atoms: List[Dict],
         pocket_residues: Dict,
         start_time: float,
-        method: str = "physics_based_md_simulation",
+        method: str = "rigid_receptor_energy_minimisation",
     ) -> Dict[str, Any]:
         """Assemble the final result dict in the schema the frontend expects."""
         successful = [c for c in compound_results if c.get("status") != "failed"]
@@ -573,13 +634,31 @@ class MolecularDynamicsEngine:
         total_time = round(time.time() - start_time, 2)
         residue_rmsf_summary = self._aggregate_residue_rmsf(successful)
 
+        # Only the OpenMM path integrates equations of motion. The analytical
+        # path is a rigid-receptor minimisation, so temperature / timestep /
+        # simulated time do not exist for it and must not be reported as if
+        # they did.
+        is_true_md = method.startswith("openmm")
+
         result = {
             "status": "success",
             "method": method,
-            "temperature_kelvin": temperature,
-            "simulation_steps": total_steps,
-            "timestep_ps": DEFAULT_TIMESTEP,
-            "simulation_time_ns": round(total_steps * DEFAULT_TIMESTEP / 1000.0, 4),
+            "is_molecular_dynamics": is_true_md,
+            "temperature_kelvin": temperature if is_true_md else None,
+            "simulation_steps": total_steps if is_true_md else None,
+            "timestep_ps": DEFAULT_TIMESTEP if is_true_md else None,
+            "simulation_time_ns": (
+                round(total_steps * DEFAULT_TIMESTEP / 1000.0, 4) if is_true_md else None
+            ),
+            "minimisation_iterations": None if is_true_md else total_steps,
+            "method_caveat": None if is_true_md else (
+                "NOT molecular dynamics. This is a steepest-descent energy "
+                "minimisation of the ligand against a rigid receptor, using a "
+                "simplified force field with per-element partial charges and no "
+                "bonded terms. There is no thermostat, no solvent and no time "
+                "evolution, so RMSD and energies are not comparable with MD "
+                "results and must not be reported as such."
+            ),
             "compounds_simulated": len(successful),
             "compounds_failed": len(failed),
             "stable_compounds": stable_count,
@@ -745,7 +824,6 @@ class MolecularDynamicsEngine:
             "residue_interactions": residue_interactions[:10],  # top 10 interacting residues
             "n_ligand_atoms": n_lig_atoms,
             "vina_score_kcal": comp.get("vina_score_kcal"),
-            "predicted_binding_affinity_kcal": comp.get("predicted_binding_affinity_kcal"),
             "category": comp.get("category", ""),
             "molecular_weight": comp.get("molecular_weight", 0),
         }

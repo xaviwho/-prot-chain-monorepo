@@ -9,12 +9,12 @@ from typing import Optional, Dict, Any, List
 
 from structure_analysis import StructurePreparation
 from binding_analysis import RealBindingSiteDetection
-from druggability_model import get_predictor
+from druggability_model import get_predictor, METHOD_NAME
 from literature_search import get_searcher
 from virtual_screening import get_screener
 from compound_parser import parse_csv, parse_sdf
 from molecular_docking import get_docking_engine
-from molecular_dynamics import get_md_engine
+from molecular_dynamics import get_md_engine, MDUnavailableError
 from lead_optimization import get_lead_optimizer
 
 logging.basicConfig(level=logging.INFO)
@@ -250,7 +250,7 @@ class AIDruggabilityRequest(BaseModel):
 
 @app.post("/api/v1/structure/binding-sites/ai-score")
 async def ai_druggability_score(request: AIDruggabilityRequest):
-    """ML-enhanced druggability scoring for binding sites."""
+    """Descriptor-based druggability heuristic for binding sites (not a trained model)."""
     try:
         if not request.binding_sites:
             raise HTTPException(status_code=400, detail="binding_sites list is required")
@@ -264,7 +264,8 @@ async def ai_druggability_score(request: AIDruggabilityRequest):
             data={
                 "predictions": predictions,
                 "pdb_id": request.pdb_id,
-                "model": "GradientBoostingRegressor",
+                "model": METHOD_NAME,
+                "is_trained_model": False,
                 "feature_count": 8,
             },
         )
@@ -422,6 +423,10 @@ class MDSimulationRequest(BaseModel):
     temperature: Optional[float] = 300.0
     n_steps: Optional[int] = 5000
     max_compounds: Optional[int] = 10
+    # Opt-in only. When OpenMM is unavailable or fails, the request fails with
+    # 503 unless this is set. The fallback is a rigid-receptor minimisation,
+    # not MD, and the response labels it as such.
+    allow_analytical_fallback: Optional[bool] = False
 
 @app.post("/api/v1/simulation/molecular-dynamics")
 async def molecular_dynamics(request: MDSimulationRequest):
@@ -442,16 +447,24 @@ async def molecular_dynamics(request: MDSimulationRequest):
             temperature=request.temperature or 300.0,
             n_steps=request.n_steps or 5000,
             max_compounds=request.max_compounds or 10,
+            allow_analytical_fallback=bool(request.allow_analytical_fallback),
         )
 
         logger.info(
-            f"MD simulation completed: {results['compounds_simulated']} compounds, "
+            f"MD simulation completed ({results['method']}): "
+            f"{results['compounds_simulated']} compounds, "
             f"{results['stable_compounds']} stable in {results['total_computation_time_seconds']}s"
         )
         return AnalysisResponse(success=True, data=results)
 
     except HTTPException:
         raise
+    except MDUnavailableError as e:
+        # 503, not 500: the request was valid, the MD capability is unavailable.
+        # Surfaced explicitly so callers never mistake the analytical
+        # approximation for molecular dynamics.
+        logger.error(f"MD unavailable: {e}")
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         logger.error(f"MD simulation error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"MD simulation failed: {str(e)}")

@@ -180,7 +180,10 @@ class VirtualScreener:
             Binding site from ProtChain binding analysis (center, volume,
             druggability_score, nearby_residues, hydrophobicity, etc.)
         pdb_content : str or None
-            Raw PDB file text (used for detailed pocket geometry)
+            Accepted for API compatibility and IGNORED. This scorer works only
+            from the pocket descriptors in `binding_site`; it never reads the
+            receptor coordinates. Structure-based scoring lives in the Vina
+            docking stage (molecular_docking.py).
         compound_library : str
             Library name: "fda_approved", "fragments", "combined", or "custom"
         max_compounds : int
@@ -214,8 +217,12 @@ class VirtualScreener:
                 "molecular_weight": compound.molecular_weight,
                 "logP": compound.logp,
                 "category": compound.category,
-                "predicted_binding_affinity_kcal": round(-total * 12.0, 2),  # approx kcal/mol
+                # NOTE: deliberately no kcal/mol here. This stage does not compute
+                # a binding free energy — it ranks ligands by complementarity to
+                # pocket descriptors. Affinity in kcal/mol comes from the Vina
+                # docking stage as `vina_score_kcal`.
                 "score": round(total, 4),
+                "score_units": "dimensionless (0-1, higher is better)",
                 "score_breakdown": {
                     "shape_complementarity": round(score_breakdown["shape"], 4),
                     "electrostatic": round(score_breakdown["electrostatic"], 4),
@@ -248,16 +255,29 @@ class VirtualScreener:
 
         return {
             "status": "success",
-            "method": "physics_based_scoring",
+            "method": "descriptor_complementarity_prefilter",
+            "method_description": (
+                "Heuristic pre-filter. Ranks ligands by the complementarity of their "
+                "physicochemical descriptors (MW, logP, HBD/HBA, charge, TPSA) to "
+                "summary descriptors of the pocket (volume, residue composition, "
+                "hydrophobicity). It does NOT use the 3D receptor structure, does not "
+                "generate poses, and does not estimate binding free energy. Use it to "
+                "narrow a library before docking; use the Vina docking stage for "
+                "structure-based scoring."
+            ),
+            "computes_binding_affinity": False,
             "top_compounds": top,
             "compounds_screened": len(library),
             "hits_found": len(hits),
             "binding_site_used": binding_site_summary,
+            # These are descriptor-based proxies, not physical interaction terms:
+            # e.g. "shape" compares ligand MW to pocket volume, it does not
+            # evaluate steric fit of a pose.
             "scoring_components": [
-                "shape_complementarity",
-                "electrostatic_complementarity",
-                "hydrophobic_matching",
-                "hydrogen_bond_potential",
+                "size_match (ligand MW vs pocket volume)",
+                "charge_match (ligand formal charge vs pocket residue charge)",
+                "hydrophobicity_match (ligand logP vs pocket hydrophobic fraction)",
+                "hbond_capacity (ligand HBD+HBA count)",
                 "lipinski_drug_likeness",
             ],
         }

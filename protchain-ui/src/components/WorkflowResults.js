@@ -23,6 +23,7 @@ import {
   Chip,
   Alert,
   Grid,
+  Tooltip,
 } from '@mui/material';
 import { ExpandMore, Download, HourglassEmpty, ErrorOutline, CheckCircle, Warning, Error as ErrorIcon, NavigateNext, PictureAsPdf, Image as ImageIcon } from '@mui/icons-material';
 import { saveAs } from 'file-saver';
@@ -411,8 +412,8 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
 
         // CSV header row — all compound fields
         const header = [
-          'Rank', 'Name', 'SMILES', 'Category', 'Score',
-          'Binding Affinity (kcal/mol)', 'Molecular Weight', 'LogP',
+          'Rank', 'Name', 'SMILES', 'Category', 'Prefilter Score (0-1)',
+          'Molecular Weight', 'LogP',
           'HBD', 'HBA', 'Rotatable Bonds', 'TPSA', 'Charge',
           'Aromatic Rings', 'Lipinski Violations',
         ];
@@ -431,7 +432,6 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
             esc(c.smiles),
             esc((c.category || 'unknown').replace(/_/g, ' ')),
             num(c.score),
-            c.predicted_binding_affinity_kcal != null ? num(c.predicted_binding_affinity_kcal, 2) : 'N/A',
             num(c.molecular_weight, 2),
             num(c.logP ?? c.logp, 2),
             c.hbd ?? 'N/A',
@@ -443,7 +443,7 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
             c.lipinski_violations ?? 'N/A',
           ];
           if (isVina) {
-            row.push(c.predicted_binding_affinity_kcal != null ? num(c.predicted_binding_affinity_kcal, 2) : 'N/A');
+            row.push(c.vina_score_kcal != null ? num(c.vina_score_kcal, 2) : 'N/A');
             row.push(c.all_poses_scores ? c.all_poses_scores.join('; ') : 'N/A');
           }
           breakdownKeys.forEach(k => row.push(num(c.score_breakdown?.[k])));
@@ -1307,11 +1307,7 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
                   </TableCell>
                   <TableCell align="right">{comp.radius_of_gyration_angstrom?.toFixed(2)}</TableCell>
                   <TableCell align="right">
-                    {comp.vina_score_kcal
-                      ? `${comp.vina_score_kcal} kcal/mol`
-                      : comp.predicted_binding_affinity_kcal
-                        ? `${comp.predicted_binding_affinity_kcal} kcal/mol`
-                        : '—'}
+                    {comp.vina_score_kcal ? `${comp.vina_score_kcal} kcal/mol` : '—'}
                   </TableCell>
                 </TableRow>
               ))}
@@ -2377,7 +2373,9 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
                   <TableCell sx={{ fontWeight: 'bold' }}>Compound</TableCell>
                   <TableCell sx={{ fontWeight: 'bold' }}>Category</TableCell>
                   <TableCell sx={{ fontWeight: 'bold' }} align="right">Score</TableCell>
-                  <TableCell sx={{ fontWeight: 'bold' }} align="right">Binding Affinity</TableCell>
+                  <Tooltip title="Binding free energy from AutoDock Vina. Only available after the docking stage — the screening pre-filter does not compute an affinity.">
+                    <TableCell sx={{ fontWeight: 'bold' }} align="right">Vina Score (kcal/mol)</TableCell>
+                  </Tooltip>
                   <TableCell sx={{ fontWeight: 'bold' }} align="right">MW</TableCell>
                   <TableCell sx={{ fontWeight: 'bold' }} align="right">LogP</TableCell>
                   <TableCell sx={{ fontWeight: 'bold' }} align="center">Lipinski</TableCell>
@@ -2405,9 +2403,9 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
                       {compound.score?.toFixed(3) || 'N/A'}
                     </TableCell>
                     <TableCell align="right">
-                      {compound.predicted_binding_affinity_kcal != null
-                        ? `${compound.predicted_binding_affinity_kcal} kcal/mol`
-                        : 'N/A'}
+                      {compound.vina_score_kcal != null
+                        ? `${compound.vina_score_kcal}`
+                        : <Typography variant="caption" color="text.secondary">not docked</Typography>}
                     </TableCell>
                     <TableCell align="right">{compound.molecular_weight?.toFixed(1) || 'N/A'}</TableCell>
                     <TableCell align="right">{compound.logP?.toFixed(1) || 'N/A'}</TableCell>
