@@ -1,5 +1,5 @@
 {
-  "contract_address": "0xEb009143293acA35AEbFb2599e86eCaec081e92c",
+  "contract_address": "0x86a3bE4d18670a3Ce2AA2846b2B63D1e7F94dFa5",
   "abi": [
     {
       "inputs": [],
@@ -226,9 +226,9 @@
   "network": "purechain-besu",
   "chain_id": 20260831,
   "rpc_url": "http://54.151.126.112:28550",
-  "deployment_timestamp": "2026-12-09T12:28:19.269Z",
-  "deployer": "0xBEEF7eFb4B3f3Fae7bCA577049B39AB313886725",
-  "transaction_hash": "0x10d713ad503ca91bc0a9ef25c9a99f9a4a776418b2cd801efd6921786f678617",
-  "block_number": 253431,
+  "deployment_timestamp": "2026-12-09T12:51:30.309Z",
+  "deployer": "0x6cfD5663cBd1CE834A4967c5AB822D69A8478613",
+  "transaction_hash": "0x7bde4cb771a2bd395f95a91b71bfd8c24afdce8d5b017aa24a3cab403dd944ab",
+  "block_number": 253572,
   "compiler": "0.8.39+commit.ce47f2c8.Emscripten.clang"
 }

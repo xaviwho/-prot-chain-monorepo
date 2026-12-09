@@ -1,13 +1,13 @@
 {
   "contract": "WorkflowTracker",
-  "address": "0x1611D0E1dDf2A92D148D067F2050644866232a6b",
+  "address": "0x143fBbEdbFF3b00287Daf855fa706e4F735eEe5a",
   "chainId": 20260831,
   "rpcUrl": "http://54.151.126.112:28550",
-  "deployer": "0xBEEF7eFb4B3f3Fae7bCA577049B39AB313886725",
-  "transactionHash": "0x596f99260d243a18eff02cd36f40a59f38f8d068febd0f5d60be99fdf71df09c",
-  "blockNumber": 253389,
+  "deployer": "0x6cfD5663cBd1CE834A4967c5AB822D69A8478613",
+  "transactionHash": "0x155ca7de03af93c0bbe9e3c6800999cdbf02b80151ed3fb06d5915fd1a847674",
+  "blockNumber": 253571,
   "compiler": "0.8.39+commit.ce47f2c8.Emscripten.clang",
-  "deployedAt": "2026-12-09T12:21:26.089Z",
+  "deployedAt": "2026-12-09T12:51:19.337Z",
   "abi": [
     {
       "inputs": [],
