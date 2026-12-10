@@ -7,6 +7,20 @@ const nextConfig = {
   // second config file would be silently ignored.
   output: 'standalone',
 
+  /*
+    Keep ethers out of the server bundle.
+
+    Bundled, webpack applied @ethersproject/web's `browser` field and server
+    code got the browser transport, which calls fetch with `referrer: "client"`.
+    That is legal in a browser and not in undici, which throws
+    `TypeError: Referrer "client" is not a valid URL`. ethers reports that as
+    `missing response ... serverError={}`, so every chain write failed with what
+    looked like an unreachable node while the node was answering fine.
+
+    Left external, Node resolves ethers itself and gets the Node transport.
+  */
+  serverExternalPackages: ['ethers'],
+
   async rewrites() {
     return [
       // This rule ensures that requests to our local API route are handled by Next.js
