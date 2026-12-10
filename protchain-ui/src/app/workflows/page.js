@@ -338,15 +338,30 @@ export default function WorkflowsPage() {
     };
     const backendCompleted = statusMap[workflow.status] || 0;
 
-    let completed = 0;
+    /*
+      A stage that ran and a stage that is on the ledger are different things,
+      and this card used to print both as "committed". When a commit fails —
+      the node is unreachable, the endpoint drops the request — the stage still
+      finishes and the backend still advances its status, so the count would
+      claim a ledger entry that does not exist. They are now counted apart:
+      `committed` has a transaction hash behind it, `ranOnly` does not.
+    */
+    let committed = 0;
+    let ranOnly = 0;
     let nextLabel = STAGE_ORDER[0].label;
     let stopped = false;
 
     const segments = STAGE_ORDER.map((stage, i) => {
-      const isCommitted = !!bcStages[stage.id] || i < backendCompleted;
-      if (isCommitted && !stopped) {
-        completed++;
-        return 'completed';
+      const hasRecord = !!bcStages[stage.id]?.txHash;
+      const ran = hasRecord || !!bcStages[stage.id] || i < backendCompleted;
+
+      if (ran && !stopped) {
+        if (hasRecord) {
+          committed++;
+          return 'completed';
+        }
+        ranOnly++;
+        return 'caveat';
       }
       if (!stopped) {
         stopped = true;
@@ -356,14 +371,27 @@ export default function WorkflowsPage() {
       return 'pending';
     });
 
-    const done = completed === STAGE_ORDER.length;
+    const total = STAGE_ORDER.length;
+    const finished = committed + ranOnly;
+    const done = finished === total;
+
+    let label;
+    if (ranOnly > 0) {
+      label = `${ranOnly} ran without a ledger entry`;
+    } else if (done) {
+      label = 'All stages committed';
+    } else {
+      label = `Next: ${nextLabel}`;
+    }
+
     return {
       segments,
-      completed,
-      total: STAGE_ORDER.length,
-      label: done ? 'All stages committed' : `Next: ${nextLabel}`,
-      tone: done ? 'success' : completed > 0 ? 'info' : 'neutral',
-      badge: done ? 'Complete' : completed > 0 ? 'In progress' : 'Not started',
+      committed,
+      ranOnly,
+      total,
+      label,
+      tone: ranOnly > 0 ? 'caveat' : done ? 'success' : finished > 0 ? 'info' : 'neutral',
+      badge: ranOnly > 0 ? 'Needs attention' : done ? 'Complete' : finished > 0 ? 'In progress' : 'Not started',
     };
   };
 
@@ -403,7 +431,7 @@ export default function WorkflowsPage() {
           </div>
           <p className="text-[12.5px] text-ink-muted">
             <span className="font-mono">
-              {progress.completed}/{progress.total}
+              {progress.committed}/{progress.total}
             </span>{' '}
             stages committed · {progress.label}
           </p>

@@ -266,6 +266,46 @@ async function uploadToIPFS(jsonString) {
 }
 
 /**
+ * Retry a read-only RPC call that failed for a transport reason.
+ *
+ * The public PureChain endpoint allows 20 requests per second per IP and
+ * occasionally drops a response under load; ethers surfaces that as
+ * SERVER_ERROR with an empty serverError, which reads like a node fault but is
+ * not one. Only errors that mean "the request did not arrive or the answer did
+ * not come back" are retried — anything the node actually answered with, such
+ * as a revert, is returned to the caller untouched.
+ *
+ * Use this for reads only. Retrying a send risks broadcasting twice.
+ */
+const TRANSIENT_RPC_CODES = new Set(['SERVER_ERROR', 'TIMEOUT', 'NETWORK_ERROR']);
+
+async function withRpcRetry(label, fn, attempts = 3) {
+  let lastError;
+
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+
+      const isTransient = TRANSIENT_RPC_CODES.has(error.code) && !error.error?.message;
+      if (!isTransient || attempt === attempts - 1) {
+        throw error;
+      }
+
+      const delayMs = 400 * 2 ** attempt;
+      console.warn(
+        `[blockchain] ${label} failed with ${error.code}; retrying in ${delayMs}ms ` +
+          `(attempt ${attempt + 2} of ${attempts})`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  throw lastError;
+}
+
+/**
  * Commit to PureChain (Besu, QBFT) via the WorkflowTracker contract.
  *
  * Gas is estimated by the node; fees are forced to zero. If sending fails,
@@ -280,7 +320,31 @@ async function commitToChain(workflowId, stage, ipfsHash, resultsHash) {
   const wallet = new ethers.Wallet(PRIVATE_KEY, provider);
   const contract = new ethers.Contract(WORKFLOW_TRACKER_ADDRESS, WORKFLOW_TRACKER_ABI, wallet);
 
-  const tx = await contract.commitResults(workflowId, stage, ipfsHash, resultsHash, ZERO_FEE_OVERRIDES);
+  /*
+    The nonce and the gas estimate are read here rather than left to ethers so
+    that they can be retried. A single dropped HTTP response on either read
+    used to abandon the whole commit — the stage then showed as complete with
+    no ledger entry behind it, which is the one state this system exists to
+    prevent. Reads are safe to repeat; the send below is not, and is made once.
+  */
+  const nonce = await withRpcRetry('nonce lookup', () =>
+    wallet.getTransactionCount('pending')
+  );
+  const gasLimit = await withRpcRetry('gas estimate', () =>
+    contract.estimateGas.commitResults(
+      workflowId,
+      stage,
+      ipfsHash,
+      resultsHash,
+      ZERO_FEE_OVERRIDES
+    )
+  );
+
+  const tx = await contract.commitResults(workflowId, stage, ipfsHash, resultsHash, {
+    ...ZERO_FEE_OVERRIDES,
+    nonce,
+    gasLimit,
+  });
 
   try {
     // QBFT has immediate finality: one confirmation is final.

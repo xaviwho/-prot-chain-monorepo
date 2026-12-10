@@ -41,6 +41,8 @@ export default function WorkflowDetailPage() {
   const [activeTab, setActiveTab] = useState(0);
   const [proteinInfo, setProteinInfo] = useState(null);
   const [chatOpen, setChatOpen] = useState(false);
+  const [stageError, setStageError] = useState(null);
+  const [stageLoading, setStageLoading] = useState(null);
   const params = useParams();
   const router = useRouter();
 
@@ -195,7 +197,18 @@ export default function WorkflowDetailPage() {
     setActiveTab(1);
   };
 
-  const handleStageClick = (stageId) => {
+  /**
+   * Open a completed stage's results.
+   *
+   * This used to read the localStorage cache and, when it found nothing,
+   * return silently — so clicking a stage completed in an earlier session, in
+   * another browser, or by anyone else did precisely nothing and gave no
+   * reason. The cache is now only the fast path: a miss falls back to the
+   * stored results on the server, and a failure says so.
+   */
+  const handleStageClick = async (stageId) => {
+    setStageError(null);
+
     try {
       const cached = JSON.parse(localStorage.getItem('stageResults') || '{}');
       const cachedResults = cached[params.id]?.[stageId];
@@ -203,9 +216,40 @@ export default function WorkflowDetailPage() {
         setResults(cachedResults);
         setStage(stageId);
         setActiveTab(1);
+        return;
       }
     } catch (e) {
-      // Ignore
+      // A corrupt cache is not a reason to stop; fall through to the server.
+    }
+
+    setStageLoading(stageId);
+    try {
+      const token = localStorage.getItem('token');
+      const headers = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const response = await fetch(`/api/workflow/${params.id}/results`, { headers });
+      if (!response.ok) {
+        throw new Error(
+          response.status === 404
+            ? 'No stored results were found for this workflow.'
+            : `The server returned ${response.status}.`
+        );
+      }
+
+      const stored = await response.json();
+      setResults(stored);
+      setStage(stageId);
+      cacheStageResults(stageId, stored);
+      setActiveTab(1);
+    } catch (err) {
+      setStageError(
+        `Could not open the results for this stage. ${err.message} ` +
+          'The stage is recorded as complete, so the results exist somewhere — ' +
+          'they are just not reachable from here.'
+      );
+    } finally {
+      setStageLoading(null);
     }
   };
 
@@ -280,6 +324,16 @@ export default function WorkflowDetailPage() {
       <Tabs value={activeTab} onChange={setActiveTab} items={TABS} />
 
       <TabPanel value={activeTab} index={0}>
+        {stageError && (
+          <Alert severity="error" className="mb-5" onClose={() => setStageError(null)}>
+            {stageError}
+          </Alert>
+        )}
+        {stageLoading && (
+          <div className="flex items-center gap-2.5 mb-5 text-[13.5px] text-ink-muted">
+            <Spinner size={16} label="Opening results" /> Opening the stored results…
+          </div>
+        )}
         <WorkflowStages
           workflowId={params.id}
           currentStage={stage}
