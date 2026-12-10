@@ -38,11 +38,11 @@ export default function LoginPage() {
       {/* Left panel — a structure, not a gradient. The old panel used a dark
           blue wash and a dot grid that said nothing about the work. */}
       <div className="hidden lg:flex lg:w-1/2 bg-deep text-on-deep flex-col justify-between px-14 py-14">
-        <Link href="/" className="flex items-center gap-2 w-fit">
-          <Image src="/logo.png" alt="" width={32} height={32} aria-hidden="true" />
-          <span className="font-display text-[26px] font-bold tracking-[-0.3px] text-on-deep">
-            ProtChain
-          </span>
+        {/* The wordmark is drawn in dark ink, so on this panel it sits on a
+            light plate rather than being inverted — inverting it would throw
+            away the green of the mark. */}
+        <Link href="/" className="w-fit bg-paper rounded-md px-4 py-2.5" aria-label="ProtChain home">
+          <Image src="/logo.png" alt="ProtChain" width={150} height={48} className="h-9 w-auto" />
         </Link>
 
         <div>
@@ -113,8 +113,8 @@ export default function LoginPage() {
       <div className="flex-1 min-w-[300px] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-16 bg-paper">
         <div className="w-full max-w-[400px] mx-auto">
           <div className="flex justify-center lg:hidden mb-8">
-            <Link href="/">
-              <Image src="/logo.png" alt="ProtChain" width={48} height={48} />
+            <Link href="/" aria-label="ProtChain home">
+              <Image src="/logo.png" alt="ProtChain" width={150} height={48} className="h-10 w-auto" />
             </Link>
           </div>
 

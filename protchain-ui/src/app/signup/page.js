@@ -36,74 +36,152 @@ export default function SignUpPage() {
     }
   };
 
+  const field =
+    'block w-full px-4 py-3 bg-surface border border-hairline-strong rounded ' +
+    'text-[15px] text-ink placeholder-ink-faint min-h-[48px] ' +
+    'focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent transition';
+
   return (
-    <div className="min-h-screen flex">
-      {/* Left panel — brand */}
-      <div className="hidden lg:flex lg:w-1/2 bg-gradient-to-br from-[#0f172a] to-[#1e293b] relative overflow-hidden flex-col justify-center items-center px-12 text-white">
-        <div
-          className="absolute inset-0"
-          style={{
-            backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(255,255,255,0.05) 1px, transparent 0)',
-            backgroundSize: '32px 32px',
-          }}
-        />
-        <div className="relative z-10 max-w-md text-center">
-          <div className="w-16 h-16 bg-[#16a34a] rounded-2xl flex items-center justify-center mx-auto mb-6">
-            <Image src="/logo.png" alt="ProtChain" width={40} height={40} />
-          </div>
-          <h1 className="text-3xl font-bold mb-4">Join ProtChain</h1>
-          <p className="text-gray-400 text-base leading-relaxed">
-            Start discovering drug candidates with blockchain-verified protein analysis. From structure upload to lead optimization.
-          </p>
-          <div className="mt-10 space-y-3 text-left max-w-xs mx-auto">
-            {[
-              'Full protein analysis pipeline',
-              'AI-powered research assistant',
-              'Blockchain-verified results',
-              'Free to get started',
-            ].map((item, i) => (
-              <div key={i} className="flex items-center gap-3">
-                <div className="w-5 h-5 rounded-full bg-[#16a34a] flex items-center justify-center shrink-0">
-                  <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                  </svg>
-                </div>
-                <span className="text-sm text-gray-300">{item}</span>
-              </div>
+    <div className="min-h-screen flex flex-wrap">
+      {/* Left panel — the same dark plate as the sign-in screen, so the two
+          read as one product. The old panel used a slate gradient and a dot
+          grid borrowed from a generic SaaS template. */}
+      <div className="hidden lg:flex lg:w-1/2 bg-deep text-on-deep flex-col justify-between px-14 py-14">
+        {/* The wordmark is drawn in dark ink, so on this panel it sits on a
+            light plate rather than being inverted — inverting it would throw
+            away the green of the mark. */}
+        <Link href="/" className="w-fit bg-paper rounded-md px-4 py-2.5" aria-label="ProtChain home">
+          <Image src="/logo.png" alt="ProtChain" width={150} height={48} className="h-9 w-auto" />
+        </Link>
+
+        <div>
+          <svg
+            viewBox="0 0 420 220"
+            className="w-full max-w-[420px] h-auto block mb-9"
+            role="img"
+            aria-label="A pipeline of five stages, each committed to a ledger"
+          >
+            {/* Five stages on a chain — what an account gets you. */}
+            <line x1="46" y1="112" x2="374" y2="112" stroke="var(--deep-line)" strokeWidth="2" />
+            {[46, 128, 210, 292, 374].map((cx, i) => (
+              <g key={cx}>
+                <circle
+                  cx={cx}
+                  cy="112"
+                  r="19"
+                  fill="var(--deep-alt)"
+                  stroke={i < 3 ? 'var(--helix)' : 'var(--deep-line)'}
+                  strokeWidth="2.5"
+                />
+                {i < 3 && (
+                  <path
+                    d={`M${cx - 7} 112 l5 5 l9 -10`}
+                    fill="none"
+                    stroke="var(--helix)"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+                <rect
+                  x={cx - 13}
+                  y="150"
+                  width="26"
+                  height="9"
+                  rx="2"
+                  fill={i < 3 ? 'var(--helix)' : 'var(--deep-line)'}
+                  opacity={i < 3 ? '0.75' : '0.4'}
+                />
+                <line
+                  x1={cx}
+                  y1="131"
+                  x2={cx}
+                  y2="150"
+                  stroke="var(--deep-line)"
+                  strokeWidth="1.5"
+                  strokeDasharray="3 3"
+                />
+              </g>
             ))}
-          </div>
+            <path
+              d="M60 64 C110 34 160 76 210 50 C258 25 310 62 360 44"
+              fill="none"
+              stroke="var(--sheet)"
+              strokeWidth="7"
+              strokeLinecap="round"
+              opacity="0.55"
+            />
+          </svg>
+
+          <h1 className="font-display text-[36px] font-semibold leading-tight tracking-[-0.6px] mb-3.5 text-on-deep">
+            Make the record as you go
+          </h1>
+          <p className="text-base leading-relaxed text-on-deep-muted max-w-[46ch]">
+            Each stage you run is hashed with the method that produced it — the
+            parameters, the seed, the resolved library versions — and written to the
+            ledger before the next stage begins.
+          </p>
         </div>
+
+        <ul className="space-y-3 text-[14px] text-on-deep-muted">
+          {[
+            'Five-stage pipeline, from structure to lead',
+            'A provenance record attached to every result',
+            'Results addressable on IPFS and on chain',
+          ].map((item) => (
+            <li key={item} className="flex items-start gap-3">
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="var(--helix)"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="mt-0.5 shrink-0"
+                aria-hidden="true"
+              >
+                <path d="M20 6 9 17l-5-5" />
+              </svg>
+              <span>{item}</span>
+            </li>
+          ))}
+        </ul>
       </div>
 
       {/* Right panel — form */}
-      <div className="flex-1 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-16 bg-white">
-        <div className="w-full max-w-sm mx-auto">
-          {/* Mobile logo */}
+      <div className="flex-1 min-w-[300px] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-16 bg-paper">
+        <div className="w-full max-w-[400px] mx-auto">
           <div className="flex justify-center lg:hidden mb-8">
-            <Link href="/">
-              <Image src="/logo.png" alt="ProtChain" width={48} height={48} />
+            <Link href="/" aria-label="ProtChain home">
+              <Image src="/logo.png" alt="ProtChain" width={150} height={48} className="h-10 w-auto" />
             </Link>
           </div>
 
-          <h2 className="text-2xl font-bold text-[#0f172a] mb-1">
+          <h2 className="font-display text-3xl font-semibold tracking-[-0.4px] mb-1.5">
             Create your account
           </h2>
-          <p className="text-sm text-[#64748b] mb-8">
-            Already have an account?{' '}
-            <Link href="/login" className="font-semibold text-[#16a34a] hover:text-[#15803d]">
+          <p className="text-[14.5px] text-ink-soft mb-8">
+            Already have one?{' '}
+            <Link href="/login" className="font-semibold text-primary hover:text-primary-dark">
               Sign in
             </Link>
+            .
           </p>
 
-          <form className="space-y-4" onSubmit={handleSubmit}>
+          <form className="space-y-5" onSubmit={handleSubmit}>
             {error && (
-              <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm">
+              <div
+                role="alert"
+                className="bg-danger-soft border border-danger text-ink px-4 py-3 rounded text-sm"
+              >
                 {error}
               </div>
             )}
 
             <div>
-              <label htmlFor="name" className="block text-sm font-medium text-[#0f172a] mb-1.5">
+              <label htmlFor="name" className="block text-[13.5px] font-semibold text-ink mb-2">
                 Full name
               </label>
               <input
@@ -114,13 +192,13 @@ export default function SignUpPage() {
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="block w-full px-3.5 py-2.5 border border-gray-200 rounded-lg text-sm placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#16a34a] focus:border-transparent transition"
-                placeholder="John Doe"
+                className={field}
+                placeholder="Your name"
               />
             </div>
 
             <div>
-              <label htmlFor="email" className="block text-sm font-medium text-[#0f172a] mb-1.5">
+              <label htmlFor="email" className="block text-[13.5px] font-semibold text-ink mb-2">
                 Email
               </label>
               <input
@@ -131,13 +209,13 @@ export default function SignUpPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="block w-full px-3.5 py-2.5 border border-gray-200 rounded-lg text-sm placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#16a34a] focus:border-transparent transition"
-                placeholder="you@example.com"
+                className={field}
+                placeholder="you@university.edu"
               />
             </div>
 
             <div>
-              <label htmlFor="password" className="block text-sm font-medium text-[#0f172a] mb-1.5">
+              <label htmlFor="password" className="block text-[13.5px] font-semibold text-ink mb-2">
                 Password
               </label>
               <input
@@ -146,15 +224,19 @@ export default function SignUpPage() {
                 type="password"
                 autoComplete="new-password"
                 required
+                minLength={8}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="block w-full px-3.5 py-2.5 border border-gray-200 rounded-lg text-sm placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#16a34a] focus:border-transparent transition"
-                placeholder="Min. 8 characters"
+                className={field}
+                placeholder="At least 8 characters"
               />
             </div>
 
             <div>
-              <label htmlFor="confirm-password" className="block text-sm font-medium text-[#0f172a] mb-1.5">
+              <label
+                htmlFor="confirm-password"
+                className="block text-[13.5px] font-semibold text-ink mb-2"
+              >
                 Confirm password
               </label>
               <input
@@ -165,7 +247,7 @@ export default function SignUpPage() {
                 required
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="block w-full px-3.5 py-2.5 border border-gray-200 rounded-lg text-sm placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#16a34a] focus:border-transparent transition"
+                className={field}
                 placeholder="Repeat your password"
               />
             </div>
@@ -173,23 +255,29 @@ export default function SignUpPage() {
             <button
               type="submit"
               disabled={loading}
-              className={`w-full py-2.5 px-4 rounded-full text-sm font-semibold text-white bg-[#16a34a] hover:bg-[#15803d] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#16a34a] transition ${
+              className={`w-full py-3.5 px-5 rounded text-[15px] font-semibold text-paper bg-primary hover:bg-primary-dark transition min-h-[50px] ${
                 loading ? 'opacity-50 cursor-not-allowed' : ''
               }`}
             >
-              {loading ? 'Creating account...' : 'Create account'}
+              {loading ? 'Creating account…' : 'Create account'}
             </button>
           </form>
 
-          <p className="text-center text-xs text-[#64748b] mt-6">
-            By signing up, you agree to our{' '}
-            <Link href="/terms" className="font-medium text-[#16a34a] hover:text-[#15803d]">
+          <p className="text-center text-[12.5px] text-ink-muted mt-6 leading-relaxed">
+            By signing up you agree to our{' '}
+            <Link href="/terms" className="font-semibold text-primary hover:text-primary-dark">
               Terms of Service
             </Link>{' '}
             and{' '}
-            <Link href="/privacy" className="font-medium text-[#16a34a] hover:text-[#15803d]">
+            <Link href="/privacy" className="font-semibold text-primary hover:text-primary-dark">
               Privacy Policy
             </Link>
+            .
+          </p>
+
+          <p className="mt-6 text-[12.5px] text-ink-muted leading-relaxed">
+            Research use only. Results produced here require laboratory validation
+            before any clinical or regulatory use.
           </p>
         </div>
       </div>

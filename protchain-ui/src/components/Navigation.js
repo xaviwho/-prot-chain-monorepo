@@ -52,18 +52,17 @@ export default function Navigation() {
     <nav className="bg-banner border-b border-banner-border sticky top-0 z-50">
       <div className="max-w-content mx-auto px-4 sm:px-6">
         <div className="flex items-center justify-between h-[68px] gap-4">
-          {/* Logo, with the wordmark set in the display serif beside it */}
-          <Link href="/" className="flex items-center gap-2 shrink-0">
+          {/* The ProtChain wordmark. It carries the name itself, so setting
+              the name again in type beside it would only compete with it. */}
+          <Link href="/" className="flex items-center shrink-0" aria-label="ProtChain home">
             <Image
               src="/logo.png"
-              alt=""
-              width={36}
-              height={36}
-              aria-hidden="true"
+              alt="ProtChain"
+              width={150}
+              height={48}
+              priority
+              className="h-11 w-auto"
             />
-            <span className="font-display text-[25px] font-bold tracking-[-0.3px] text-ink">
-              ProtChain
-            </span>
           </Link>
 
           {/* Nav Links */}
