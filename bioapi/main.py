@@ -16,6 +16,8 @@ from compound_parser import parse_csv, parse_sdf
 from molecular_docking import get_docking_engine
 from molecular_dynamics import get_md_engine, MDUnavailableError
 from lead_optimization import get_lead_optimizer
+from provenance import build_provenance, hash_text
+from binding_analysis import DETECTION_SEED
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -114,7 +116,26 @@ async def analyze_binding_sites(request: BindingAnalysisRequest):
             "pdb_id": request.pdb_id,
             "binding_sites": results,
             "method": "real_geometric_cavity_detection",
-            "status": "completed"
+            "status": "completed",
+            "provenance": build_provenance(
+                method="real_geometric_cavity_detection",
+                parameters=binding_detector._last_grid_params,
+                inputs=(
+                    {"structure_pdb": hash_text(request.structure_data)}
+                    if request.structure_data
+                    # No uploaded structure: the stage fetched it from RCSB.
+                    # The ID is recorded, but an ID is not a stable input —
+                    # RCSB revises entries — so this run is reproducible only
+                    # against whatever that entry holds at the time.
+                    else {"rcsb_pdb_id": request.pdb_id}
+                ),
+                seed=DETECTION_SEED,
+                notes=(
+                    None
+                    if request.structure_data
+                    else "Structure fetched from RCSB by ID; contents may change over time."
+                ),
+            ),
         }
 
         logger.info(f"Binding site analysis completed for {request.pdb_id}: {len(results)} sites found")
@@ -332,6 +353,22 @@ async def virtual_screening(request: VirtualScreeningRequest):
             custom_compounds=request.custom_compounds,
         )
 
+        results["provenance"] = build_provenance(
+            method=results.get("method", "descriptor_complementarity_prefilter"),
+            parameters={
+                "compound_library": request.compound_library or "fda_approved",
+                "max_compounds": request.max_compounds or 50,
+                "custom_compounds_supplied": bool(request.custom_compounds),
+            },
+            inputs={"binding_site": hash_text(repr(sorted(request.binding_site.items())))},
+            # Pure descriptor arithmetic: no sampling anywhere in this stage.
+            is_deterministic=True,
+            notes=(
+                "Descriptor complementarity prefilter. Produces a dimensionless "
+                "0-1 score, not a binding affinity."
+            ),
+        )
+
         logger.info(
             f"Virtual screening completed: {results['compounds_screened']} screened, "
             f"{results['hits_found']} hits"
@@ -450,6 +487,36 @@ async def molecular_dynamics(request: MDSimulationRequest):
             allow_analytical_fallback=bool(request.allow_analytical_fallback),
         )
 
+        ran_real_md = bool(results.get("is_molecular_dynamics"))
+        results["provenance"] = build_provenance(
+            method=results.get("method", "unknown"),
+            parameters={
+                # Reported only for the real MD path. On the minimisation
+                # fallback these have no meaning, and the stage already nulls
+                # them in its own output.
+                "temperature_kelvin": (request.temperature or 300.0) if ran_real_md else None,
+                "n_steps": (request.n_steps or 5000) if ran_real_md else None,
+                "max_compounds": request.max_compounds or 10,
+                "allow_analytical_fallback": bool(request.allow_analytical_fallback),
+                "is_molecular_dynamics": ran_real_md,
+            },
+            inputs={
+                "receptor_pdb": hash_text(request.pdb_content),
+                "compounds": hash_text(
+                    "\n".join(sorted(str(c.get("smiles", "")) for c in request.top_compounds))
+                ),
+            },
+            # OpenMM on GPU uses non-deterministic reductions, so energies
+            # differ in the last digits between runs even at a fixed seed.
+            is_deterministic=not ran_real_md,
+            notes=(
+                None
+                if ran_real_md
+                else results.get("method_caveat")
+                or "Rigid-receptor energy minimisation, not molecular dynamics."
+            ),
+        )
+
         logger.info(
             f"MD simulation completed ({results['method']}): "
             f"{results['compounds_simulated']} compounds, "
@@ -500,6 +567,26 @@ async def lead_optimization(request: LeadOptimizationRequest):
             enable_pareto=request.enable_pareto,
             enable_analogs=request.enable_analogs,
             enable_pharmacophore=request.enable_pharmacophore,
+        )
+
+        results["provenance"] = build_provenance(
+            method=results.get("method", "rdkit_lead_optimization"),
+            parameters={
+                "max_compounds": request.max_compounds or 20,
+                "enable_mmp": request.enable_mmp,
+                "enable_rgroup": request.enable_rgroup,
+                "enable_bioisosteres": request.enable_bioisosteres,
+                "enable_pareto": request.enable_pareto,
+                "enable_analogs": request.enable_analogs,
+                "enable_pharmacophore": request.enable_pharmacophore,
+            },
+            inputs={
+                "compounds": hash_text(
+                    "\n".join(sorted(str(c.get("smiles", "")) for c in request.compounds))
+                )
+            },
+            # Rule-based transformations over RDKit descriptors; no sampling.
+            is_deterministic=True,
         )
 
         logger.info(

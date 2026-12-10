@@ -10,14 +10,31 @@ from scipy.spatial.distance import cdist
 
 logger = logging.getLogger(__name__)
 
+#: Seed for the stochastic paths of cavity detection — Monte-Carlo grid
+#: sampling on large proteins, and cavity-point subsampling. Fixed so a
+#: detection run can be reproduced.
+DETECTION_SEED = 42
+
+
 class RealBindingSiteDetection:
     def __init__(self):
         self.parser = PDBParser(QUIET=True)
-        self._rng = np.random.default_rng(seed=42)
-        
+        self._rng = np.random.default_rng(seed=DETECTION_SEED)
+        # Grid settings chosen by the most recent detection run, for
+        # provenance. Read immediately after detect_binding_sites returns.
+        self._last_grid_params: Dict[str, Any] = {}
+
     def detect_binding_sites(self, pdb_id: str, structure_data: Optional[str] = None) -> List[Dict[str, Any]]:
         """Detect binding sites using real geometric cavity detection"""
         try:
+            # Reseed per call. This object is a module-level singleton, so a
+            # generator seeded only in __init__ keeps advancing its state
+            # across requests: the same protein analysed twice in one process
+            # drew different random grids and returned different cavities.
+            # Seeding once per detection makes the result a function of the
+            # input alone.
+            self._rng = np.random.default_rng(seed=DETECTION_SEED)
+
             if structure_data:
                 structure = self._parse_structure_data(structure_data, pdb_id)
             else:
@@ -143,7 +160,23 @@ class RealBindingSiteDetection:
                 grid_points = np.column_stack([xx.ravel(), yy.ravel(), zz.ravel()])
                 # Regular lattice: one cubic cell per point.
                 point_volume = grid_spacing ** 3
-            
+
+            # Record what this run actually used, for the provenance record.
+            # Grid spacing and the sampling mode are chosen from protein size
+            # rather than passed in, so they are not visible to the caller
+            # otherwise — and they change the reported cavity volumes.
+            self._last_grid_params = {
+                "num_atoms": int(num_atoms),
+                "grid_spacing_angstrom": float(grid_spacing),
+                "max_grid_points": int(max_grid_points),
+                "sampling_mode": (
+                    "monte_carlo" if total_grid_points > max_grid_points else "regular_lattice"
+                ),
+                "points_used": int(len(grid_points)),
+                "point_volume_angstrom3": float(point_volume),
+                "box_padding_angstrom": 5.0,
+            }
+
             logger.info(f"Generated {len(grid_points)} grid points")
             
             # Find cavity points (points not too close to protein atoms)

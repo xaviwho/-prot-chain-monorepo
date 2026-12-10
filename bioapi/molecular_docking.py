@@ -22,6 +22,8 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
 
+from provenance import build_provenance, hash_text
+
 logger = logging.getLogger(__name__)
 
 # Check for optional dependencies at import time
@@ -53,6 +55,17 @@ except ImportError:
 DEFAULT_EXHAUSTIVENESS = 8
 DEFAULT_N_POSES = 3
 DEFAULT_ENERGY_RANGE = 3.0
+
+# AutoDock Vina's Monte-Carlo search is stochastic, and the Vina library
+# treats seed=0 as "pick a random seed". Leaving it unset meant the same
+# ligand in the same box scored differently on every run — so a committed
+# hash of a docking result recorded one draw from a distribution, and no
+# third party could reproduce it. Fixed by default, overridable per request
+# for anyone who wants to sample the spread deliberately.
+#
+# Matches the RDKit conformer seed above so the whole ligand path is
+# reproducible from one number.
+DEFAULT_VINA_SEED = 42
 MAX_WORKERS = 4
 DOCKING_TIMEOUT = 120  # seconds per compound
 
@@ -76,6 +89,7 @@ class DockingConfig:
     exhaustiveness: int = DEFAULT_EXHAUSTIVENESS
     n_poses: int = DEFAULT_N_POSES
     energy_range: float = DEFAULT_ENERGY_RANGE
+    seed: int = DEFAULT_VINA_SEED
 
 
 @dataclass
@@ -412,8 +426,9 @@ def _dock_single_compound(
         with open(lig_path, "w") as f:
             f.write(ligand_pdbqt_string)
 
-        # Initialize Vina
-        v = Vina(sf_name="vina")
+        # Initialize Vina. The seed is explicit: Vina treats 0 as "random",
+        # so omitting it makes the result unreproducible.
+        v = Vina(sf_name="vina", seed=int(config.get("seed", DEFAULT_VINA_SEED)))
         v.set_receptor(receptor_pdbqt_path)
         v.set_ligand_from_file(lig_path)
         v.compute_vina_maps(
@@ -537,6 +552,7 @@ class VinaDockingEngine:
                 "size_z": docking_config.size_z,
                 "exhaustiveness": docking_config.exhaustiveness,
                 "n_poses": docking_config.n_poses,
+                "seed": docking_config.seed,
             }
             logger.info(
                 f"Vina box: center=({docking_config.center_x:.1f}, {docking_config.center_y:.1f}, "
@@ -703,6 +719,47 @@ class VinaDockingEngine:
             return {
                 "status": "success",
                 "method": "autodock_vina",
+                "provenance": build_provenance(
+                    method="autodock_vina",
+                    parameters={
+                        "exhaustiveness": docking_config.exhaustiveness,
+                        "n_poses": docking_config.n_poses,
+                        "energy_range": docking_config.energy_range,
+                        "box_center": [
+                            docking_config.center_x,
+                            docking_config.center_y,
+                            docking_config.center_z,
+                        ],
+                        "box_size": [
+                            docking_config.size_x,
+                            docking_config.size_y,
+                            docking_config.size_z,
+                        ],
+                        "scoring_function": "vina",
+                        "conformers_generated": NUM_CONFORMERS,
+                        "conformer_seed": 42,
+                        "protonation_pH": 7.4,
+                        "force_field": "MMFF94",
+                        "max_compounds": max_compounds,
+                    },
+                    inputs={
+                        "receptor_pdb": hash_text(pdb_content),
+                        "compounds": hash_text(
+                            "\n".join(sorted(c.get("smiles", "") for c in compounds))
+                        ),
+                    },
+                    seed=docking_config.seed,
+                    # Vina's search is seeded, but it runs multi-threaded and
+                    # the order in which threads report can still perturb the
+                    # final ranking of near-degenerate poses. Reproducible to
+                    # within scoring noise, not bit-for-bit.
+                    is_deterministic=False,
+                    notes=(
+                        "Seeded Monte-Carlo search. Repeat runs reproduce scores to "
+                        "within Vina's scoring noise; exact bitwise equality is not "
+                        "guaranteed under multi-threaded execution."
+                    ),
+                ),
                 "top_compounds": top_compounds,
                 "compounds_screened": len(compounds),
                 "compounds_docked": len(successful),

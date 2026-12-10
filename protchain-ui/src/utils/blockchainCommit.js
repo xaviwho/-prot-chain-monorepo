@@ -9,11 +9,13 @@
  * 5. Persists the record to blockchain.json (per-stage format)
  * 6. Notifies the Go backend (non-blocking)
  */
-import crypto from 'crypto';
 import fs from 'fs';
 import { ethers } from 'ethers';
 import { getWorkflowPath, getWorkflowFilePath } from './pathUtils';
 import { PURECHAIN_CHAIN_ID, ZERO_FEE_OVERRIDES, getPureChainProvider } from '../lib/chainConfig';
+// Explicit .mjs extension: the package is CommonJS, so this module is
+// addressed as ESM by name. Node and webpack both resolve it this way.
+import { canonicalHash, ENVELOPE_VERSION, HASH_ALGORITHM } from '../lib/canonicalJson.mjs';
 
 // ── Configuration ──────────────────────────────────────────────
 const IPFS_API_URL = process.env.NEXT_PUBLIC_IPFS_API_URL || 'http://localhost:5001';
@@ -50,11 +52,21 @@ const WORKFLOW_TRACKER_ABI = [
   },
 ];
 
+/**
+ * The pipeline order, used to link each commit to its parent.
+ *
+ * Every stage that calls commitStageToBlockchain MUST appear here. A stage
+ * that does not is treated as a genesis block: it commits with no parent
+ * link, and the provenance chain ends silently at the stage before it.
+ * `lead_optimization` was missing, so the last stage of every workflow run
+ * so far committed unlinked.
+ */
 const STAGE_ORDER = [
   'structure_preparation',
   'binding_site_analysis',
   'virtual_screening',
   'molecular_dynamics',
+  'lead_optimization',
 ];
 
 // ── Public API ─────────────────────────────────────────────────
@@ -77,9 +89,26 @@ export async function commitStageToBlockchain(workflowId, stage, stageResults, r
   }
 
   try {
-    // 1. SHA-256 hash of results
-    const resultsJson = JSON.stringify(stageResults);
-    const resultsHash = crypto.createHash('sha256').update(resultsJson).digest('hex');
+    // 1. Separate the scientific output from the record of how it was made.
+    //
+    // These are hashed independently and on purpose. Provenance carries a
+    // wall-clock timestamp and the resolved versions of the image that ran,
+    // so folding it into resultsHash would make the same computation hash
+    // differently on every run — and "re-running this gives the same hash"
+    // is the only reproducibility claim worth committing. Keeping them apart
+    // means resultsHash is a pure function of the scientific output, while
+    // provenanceHash records the conditions that produced it.
+    const { provenance = null, ...results } = stageResults || {};
+
+    const resultsHash = canonicalHash(results);
+    const provenanceHash = provenance ? canonicalHash(provenance) : null;
+
+    if (!provenance) {
+      console.warn(
+        `[blockchain] ${stage} committed without a provenance record — ` +
+          'the result can be checked for tampering but not reproduced'
+      );
+    }
 
     // 2. Get parent chain data for linking
     const chain = getParentChainData(workflowId, stage);
@@ -87,13 +116,19 @@ export async function commitStageToBlockchain(workflowId, stage, stageResults, r
     // 3. Build IPFS metadata envelope
     const timestamp = new Date().toISOString();
     const metadata = {
-      version: '2.0',
+      version: ENVELOPE_VERSION,
       type: 'protchain_workflow_results',
       workflowId,
       stage,
       timestamp,
+      // Named so a verifier can recompute without guessing. Envelopes at
+      // version 2.0 and below were hashed with bare JSON.stringify, whose
+      // output depends on key insertion order; they cannot be rechecked.
+      hashAlgorithm: HASH_ALGORITHM,
       resultsHash,
-      results: stageResults,
+      provenanceHash,
+      results,
+      provenance,
       chain, // null for genesis stage
     };
 
@@ -108,10 +143,15 @@ export async function commitStageToBlockchain(workflowId, stage, stageResults, r
       txHash,
       ipfsHash,
       resultsHash,
+      provenanceHash,
+      hashAlgorithm: HASH_ALGORITHM,
       chainId: PURECHAIN_CHAIN_ID,
       blockNumber,
       timestamp,
       chain,
+      // Local bookkeeping only. This is what *we* recorded; it is not
+      // evidence. Verification re-reads the chain and IPFS and recomputes
+      // the hashes — see /api/blockchain/verify-results.
       verified: false,
     };
     writeStageToBlockchainJson(workflowId, stage, record);
@@ -175,7 +215,18 @@ export function readBlockchainJson(workflowId) {
  */
 function getParentChainData(workflowId, stage) {
   const stageIndex = STAGE_ORDER.indexOf(stage);
-  if (stageIndex <= 0) return null; // genesis or unknown stage
+
+  if (stageIndex === -1) {
+    // Not a silent condition: an unlisted stage breaks the chain at the
+    // stage before it, and nothing downstream would reveal that.
+    console.error(
+      `[blockchain] Stage "${stage}" is not in STAGE_ORDER — committing it ` +
+        'as a genesis block with no parent link. Add it to STAGE_ORDER.'
+    );
+    return null;
+  }
+
+  if (stageIndex === 0) return null; // genesis
 
   const parentStage = STAGE_ORDER[stageIndex - 1];
   const blockchain = readBlockchainJson(workflowId);
@@ -188,6 +239,7 @@ function getParentChainData(workflowId, stage) {
     parentTxHash: parentRecord.txHash,
     parentIpfsHash: parentRecord.ipfsHash,
     parentResultsHash: parentRecord.resultsHash,
+    parentProvenanceHash: parentRecord.provenanceHash ?? null,
   };
 }
 
