@@ -2,26 +2,35 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import {
-  Container,
-  Box,
-  Typography,
-  Button,
-  TextField,
-  Grid,
-  Card,
-  CardContent,
-  CardActions,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Alert,
-  IconButton,
-} from '@mui/material';
-import DeleteIcon from '@mui/icons-material/Delete';
-import ScienceIcon from '@mui/icons-material/Science';
 import OnboardingManager from '../../components/OnboardingManager';
+import {
+  Alert,
+  Button,
+  Card,
+  Chip,
+  Dialog,
+  EmptyState,
+  Field,
+  IconButton,
+} from '@/components/ui';
+import { stageState } from '@/lib/designTokens.mjs';
+
+/** The pipeline, in order. Shared by the progress bar and the stage legend. */
+const STAGE_ORDER = [
+  { id: 'structure_preparation', label: 'Structure Preparation', short: 'Structure' },
+  { id: 'binding_site_analysis', label: 'Binding Site Analysis', short: 'Cavities' },
+  { id: 'virtual_screening', label: 'Virtual Screening', short: 'Screening' },
+  { id: 'molecular_dynamics', label: 'Molecular Dynamics', short: 'Dynamics' },
+  { id: 'lead_optimization', label: 'Lead Optimization', short: 'Optimisation' },
+];
+
+function TrashIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+      <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
 
 export default function WorkflowsPage() {
   // Initialize workflows from localStorage if available
@@ -49,20 +58,14 @@ export default function WorkflowsPage() {
   const [invalidToken, setInvalidToken] = useState(false);
   const [userId, setUserId] = useState(null);
   const [blockchainStatuses, setBlockchainStatuses] = useState({});
-  
+
   const handleLogout = () => {
-    // Clear token from localStorage
     localStorage.removeItem('token');
-    // Redirect to login page
     window.location.href = '/';
   };
 
-  // Define a constant backend API URL to avoid initialization issues
-  const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8082';
-  
   const fetchWorkflows = async () => {
     try {
-      // Show cached workflows while we fetch fresh data
       const cachedWorkflows = localStorage.getItem('cachedWorkflows');
       if (cachedWorkflows) {
         try {
@@ -72,24 +75,21 @@ export default function WorkflowsPage() {
         }
       }
 
-      // Try multiple token sources for robustness
       let token = localStorage.getItem('token');
       if (!token) {
         const cookies = document.cookie.split(';');
-        const tokenCookie = cookies.find(c => c.trim().startsWith('token='));
+        const tokenCookie = cookies.find((c) => c.trim().startsWith('token='));
         if (tokenCookie) {
           token = tokenCookie.split('=')[1];
         }
       }
 
-      // Validate token format (should be header.payload.signature)
       if (!token || token.split('.').length !== 3) {
         setError('Authentication error - please log out and log in again');
         setInvalidToken(true);
         return;
       }
 
-      // Extract user ID from JWT token for onboarding
       try {
         const payload = JSON.parse(atob(token.split('.')[1]));
         if (payload.user_id) {
@@ -103,7 +103,7 @@ export default function WorkflowsPage() {
       const res = await fetch(`/api/v1/workflows?_=${timestamp}`, {
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${token}`,
+          Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
         cache: 'no-store',
@@ -151,7 +151,7 @@ export default function WorkflowsPage() {
       }
 
       if (workflowData && workflowData.length > 0) {
-        const sanitizedWorkflows = workflowData.map(w => ({
+        const sanitizedWorkflows = workflowData.map((w) => ({
           id: w.id,
           name: w.name || 'Unnamed Workflow',
           description: w.description || '',
@@ -172,13 +172,9 @@ export default function WorkflowsPage() {
     }
   };
 
-  // Component mount and cleanup effect
   useEffect(() => {
-    // First, load from localStorage if available (this happens in getInitialWorkflows)
-    // Then fetch from API to ensure we have the latest data
     fetchWorkflows();
 
-    // Set up storage event listener to sync across tabs
     const handleStorageChange = (event) => {
       if (event.key === 'cachedWorkflows' && event.newValue) {
         try {
@@ -193,7 +189,7 @@ export default function WorkflowsPage() {
     return () => window.removeEventListener('storage', handleStorageChange);
   }, []);
 
-  // Fetch blockchain status for each workflow to track per-stage progress
+  // Per-stage commit status, used for the progress segments on each card
   useEffect(() => {
     if (workflows.length === 0) return;
     const fetchStatuses = async () => {
@@ -206,7 +202,9 @@ export default function WorkflowsPage() {
               const data = await res.json();
               statuses[w.id] = data.stages || {};
             }
-          } catch (_) { /* ignore */ }
+          } catch (_) {
+            /* ignore */
+          }
         })
       );
       setBlockchainStatuses(statuses);
@@ -222,20 +220,18 @@ export default function WorkflowsPage() {
       setError(null);
 
       const token = localStorage.getItem('token');
-      
-      // Validate token format (should be header.payload.signature)
+
       if (!token || token.split('.').length !== 3) {
         setError('Authentication error - please log out and log in again');
         setInvalidToken(true);
         return;
       }
-      
-      // Use Next.js API route for creating workflows
+
       const response = await fetch(`/api/v1/workflows`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           name: newWorkflowName || 'New Workflow',
@@ -257,10 +253,9 @@ export default function WorkflowsPage() {
         }
         throw new Error(detail);
       }
-      
+
       const responseData = await response.json();
 
-      // Normalize: backend may return object directly or {success, data}
       let createdWorkflow = null;
       if (responseData?.success === true && responseData?.data) {
         createdWorkflow = responseData.data;
@@ -274,15 +269,12 @@ export default function WorkflowsPage() {
         const currentWorkflows = [...(workflows || [])];
         const newWorkflows = [createdWorkflow, ...currentWorkflows];
 
-        // Save to localStorage before updating React state for persistence
         localStorage.setItem('cachedWorkflows', JSON.stringify(newWorkflows));
         setWorkflows(newWorkflows);
       }
       setNewWorkflowName('');
       setNewWorkflowDescription('');
       setShowNewWorkflowDialog(false);
-      
-      // Keep the optimistically added workflow — don't re-fetch immediately
     } catch (err) {
       setError(err.message);
     }
@@ -306,7 +298,7 @@ export default function WorkflowsPage() {
       const res = await fetch(`/api/v1/workflows/${workflowToDelete.id}`, {
         method: 'DELETE',
         headers: {
-          'Authorization': `Bearer ${token}`,
+          Authorization: `Bearer ${token}`,
         },
       });
 
@@ -331,186 +323,121 @@ export default function WorkflowsPage() {
     }
   };
 
-  const extractProteinName = (workflowName) => {
-    if (workflowName?.toLowerCase().includes('amyloid')) return 'Amyloid Beta';
-    if (workflowName?.toLowerCase().includes('insulin')) return 'Insulin';
-    if (workflowName?.toLowerCase().includes('hemoglobin')) return 'Hemoglobin';
-    if (workflowName?.toLowerCase().includes('lysozyme')) return 'Lysozyme';
-    if (workflowName?.toLowerCase().includes('1abc')) return 'Lysozyme';
-    if (workflowName?.toLowerCase().includes('1ins')) return 'Insulin';
-    return 'Unknown Protein';
-  };
-
-  const extractPDBId = (workflowName) => {
-    const pdbMatch = workflowName?.match(/[0-9][A-Za-z0-9]{3}/);
-    return pdbMatch ? pdbMatch[0].toUpperCase() : null;
-  };
-
-  const getProteinDescription = (proteinName) => {
-    const descriptions = {
-      'Amyloid Beta': 'Alzheimer\'s disease research',
-      'Insulin': 'Diabetes treatment research',
-      'Hemoglobin': 'Blood disorder research',
-      'Lysozyme': 'Antimicrobial research',
-      'Unknown Protein': 'Drug discovery analysis'
-    };
-    return descriptions[proteinName] || 'Protein analysis';
-  };
-
-  const getWorkflowTitle = (workflow) => {
-    // Use the actual workflow name instead of extracting protein names
-    return `${workflow.name} - Drug Discovery`;
-  };
-
+  /**
+   * How far a workflow has run.
+   *
+   * A stage counts as done only once it carries a commit, so the bar reports
+   * what is on the ledger rather than what the UI hopes has happened.
+   */
   const getStageProgress = (workflow) => {
-    const stageOrder = [
-      { id: 'structure_preparation', label: 'Structure Preparation' },
-      { id: 'binding_site_analysis', label: 'Binding Site Analysis' },
-      { id: 'virtual_screening', label: 'Virtual Screening' },
-      { id: 'molecular_dynamics', label: 'Molecular Dynamics' },
-      { id: 'lead_optimization', label: 'Lead Optimization' },
-    ];
-    const totalStages = stageOrder.length;
-
-    // Use server-side blockchain status (per-stage commits stored in blockchain.json)
     const bcStages = blockchainStatuses[workflow.id] || {};
 
-    // Also use workflow.status from the Go backend as a fallback
     const statusMap = {
       structure_processed: 1,
-      completed: totalStages,
+      completed: STAGE_ORDER.length,
     };
     const backendCompleted = statusMap[workflow.status] || 0;
 
     let completed = 0;
-    let currentLabel = stageOrder[0].label;
+    let nextLabel = STAGE_ORDER[0].label;
+    let stopped = false;
 
-    for (let i = 0; i < stageOrder.length; i++) {
-      const stageId = stageOrder[i].id;
-      const isCommitted = !!bcStages[stageId];
-
-      if (isCommitted || i < backendCompleted) {
+    const segments = STAGE_ORDER.map((stage, i) => {
+      const isCommitted = !!bcStages[stage.id] || i < backendCompleted;
+      if (isCommitted && !stopped) {
         completed++;
-      } else {
-        currentLabel = stageOrder[i].label;
-        break;
+        return 'completed';
       }
-
-      if (i === stageOrder.length - 1) {
-        currentLabel = 'Complete';
+      if (!stopped) {
+        stopped = true;
+        nextLabel = stage.label;
+        return 'active';
       }
-    }
+      return 'pending';
+    });
 
-    const progress = Math.round((completed / totalStages) * 100);
-    const color = progress === 100 ? 'success' : progress > 0 ? 'info' : 'default';
-
-    return { stage: currentLabel, progress, color };
+    const done = completed === STAGE_ORDER.length;
+    return {
+      segments,
+      completed,
+      total: STAGE_ORDER.length,
+      label: done ? 'All stages committed' : `Next: ${nextLabel}`,
+      tone: done ? 'success' : completed > 0 ? 'info' : 'neutral',
+      badge: done ? 'Complete' : completed > 0 ? 'In progress' : 'Not started',
+    };
   };
 
   const renderWorkflowCard = (workflow) => {
-    const proteinName = extractProteinName(workflow.name);
-    const description = getProteinDescription(proteinName);
-    const title = getWorkflowTitle(workflow);
     const progress = getStageProgress(workflow);
-    
+
     return (
-      <Grid item xs={12} sm={6} md={4} key={workflow.id}>
-        <Card sx={{ 
-          height: '100%', 
-          display: 'flex', 
-          flexDirection: 'column',
-          '&:hover': { boxShadow: 4 },
-          transition: 'box-shadow 0.2s'
-        }}>
-          <CardContent sx={{ flexGrow: 1 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-              <Box sx={{ 
-                p: 1, 
-                borderRadius: '50%', 
-                bgcolor: '#16a34a', 
-                color: 'white',
-                mr: 2 
-              }}>
-                <ScienceIcon />
-              </Box>
-              <Box sx={{ flexGrow: 1 }}>
-                <Typography variant="h6" component="h2" sx={{ fontWeight: 600 }}>
-                  {title}
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  {description}
-                </Typography>
-              </Box>
-            </Box>
-            
-            <Box sx={{ mb: 2 }}>
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
-                <Typography variant="body2" color="text.secondary">
-                  Current Stage: {progress.stage}
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  {progress.progress}%
-                </Typography>
-              </Box>
-              <Box sx={{ 
-                width: '100%', 
-                height: 6, 
-                bgcolor: 'grey.200', 
-                borderRadius: 3,
-                overflow: 'hidden'
-              }}>
-                <Box sx={{
-                  width: `${progress.progress}%`,
-                  height: '100%',
-                  bgcolor: progress.color === 'success' ? '#16a34a' : progress.color === 'info' ? '#2196F3' : 'grey.400',
-                  transition: 'width 0.3s ease'
-                }} />
-              </Box>
-            </Box>
-            
-            <Typography variant="body2" color="text.secondary" gutterBottom>
-              Created: {new Date(workflow.created_at).toLocaleDateString()}
-            </Typography>
-            {workflow.updated_at && (
-              <Typography variant="body2" color="text.secondary">
-                Last updated: {new Date(workflow.updated_at).toLocaleDateString()}
-              </Typography>
-            )}
-          </CardContent>
-          <CardActions sx={{ p: 2, pt: 0 }}>
-            <Button 
-              component={Link} 
-              href={`/workflows/${workflow.id}`} 
-              size="small" 
-              variant="contained"
-              fullWidth
-              sx={{ mr: 1 }}
-            >
-              Open Analysis
-            </Button>
-            <IconButton
-              onClick={() => openDeleteDialog(workflow)}
-              color="error"
-              size="small"
-            >
-              <DeleteIcon />
-            </IconButton>
-          </CardActions>
-        </Card>
-      </Grid>
+      <Card key={workflow.id} className="flex flex-col">
+        <div className="p-6 flex-grow">
+          <div className="flex items-start justify-between gap-3 mb-1">
+            <h2 className="font-display text-xl font-semibold leading-snug">
+              <Link
+                href={`/workflows/${workflow.id}`}
+                className="text-ink hover:text-primary transition-colors"
+              >
+                {workflow.name}
+              </Link>
+            </h2>
+            <Chip tone={progress.tone}>{progress.badge}</Chip>
+          </div>
+
+          {workflow.description && (
+            <p className="text-[13.5px] text-ink-soft leading-relaxed mb-4 line-clamp-2">
+              {workflow.description}
+            </p>
+          )}
+
+          {/* One segment per stage. Colour means state, not position. */}
+          <div className="flex gap-1 mb-2.5" aria-hidden="true">
+            {progress.segments.map((state, i) => (
+              <span
+                key={STAGE_ORDER[i].id}
+                className="flex-grow h-1.5 rounded-full"
+                style={{ background: stageState[state].color }}
+              />
+            ))}
+          </div>
+          <p className="text-[12.5px] text-ink-muted">
+            <span className="font-mono">
+              {progress.completed}/{progress.total}
+            </span>{' '}
+            stages committed · {progress.label}
+          </p>
+        </div>
+
+        <div className="px-6 py-4 border-t border-hairline flex items-center gap-3">
+          <span className="text-[12.5px] text-ink-muted flex-grow min-w-0 truncate">
+            Updated {new Date(workflow.updated_at || workflow.created_at).toLocaleDateString()}
+          </span>
+          <Button as={Link} href={`/workflows/${workflow.id}`} size="sm">
+            Open
+          </Button>
+          <IconButton
+            label={`Delete workflow ${workflow.name}`}
+            tone="danger"
+            onClick={() => openDeleteDialog(workflow)}
+          >
+            <TrashIcon />
+          </IconButton>
+        </div>
+      </Card>
     );
   };
 
   return (
-    <Container maxWidth="lg" sx={{ mt: 4, mb: 4 }}>
+    <div className="max-w-content mx-auto px-6 sm:px-10 py-10">
       {error && (
-        <Alert 
-          severity="error" 
-          sx={{ mb: 3 }} 
+        <Alert
+          severity="error"
+          className="mb-6"
           onClose={() => setError(null)}
           action={
             invalidToken && (
-              <Button color="inherit" size="small" onClick={handleLogout}>
+              <Button variant="secondary" size="sm" onClick={handleLogout}>
                 Re-login
               </Button>
             )
@@ -519,94 +446,96 @@ export default function WorkflowsPage() {
           {error}
         </Alert>
       )}
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 4 }}>
-        <Typography variant="h4" component="h1" sx={{ color: 'text.primary' }}>
-          My Workflows
-        </Typography>
-        <Box sx={{ display: 'flex', gap: 2 }}>
-          <Button
-            variant="outlined"
-            color="primary"
-            component={Link}
-            href="/organizations"
-            sx={{ bgcolor: '#2e7d32', color: 'white', '&:hover': { bgcolor: '#1b5e20' } }}
-          >
+
+      <div className="flex flex-wrap gap-5 items-end justify-between mb-8">
+        <div>
+          <h1 className="font-display text-[38px] font-semibold tracking-[-0.02em] leading-tight mb-1.5">
+            Workflows
+          </h1>
+          <p className="text-[14.5px] text-ink-soft">
+            Each finished stage is written to the ledger with the method that produced it.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <Button as={Link} href="/organizations" variant="secondary">
             Organizations
           </Button>
-          <Button
-            variant="contained"
-            color="primary"
-            startIcon={<ScienceIcon />}
-            onClick={() => setShowNewWorkflowDialog(true)}
-          >
-            New Workflow
-          </Button>
-        </Box>
-      </Box>
+          <Button onClick={() => setShowNewWorkflowDialog(true)}>New workflow</Button>
+        </div>
+      </div>
 
-      <Grid container spacing={3}>
-        {workflows.length > 0 ? (
-          workflows.map(renderWorkflowCard)
-        ) : (
-          <Typography sx={{ ml: 2, mt: 2 }}>No workflows found. Create one to get started.</Typography>
-        )}
-      </Grid>
+      {workflows.length > 0 ? (
+        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          {workflows.map(renderWorkflowCard)}
+        </div>
+      ) : (
+        <EmptyState
+          title="No workflows yet"
+          action={<Button onClick={() => setShowNewWorkflowDialog(true)}>Create your first workflow</Button>}
+        >
+          A workflow holds one target through the pipeline, from structure preparation to
+          lead optimisation.
+        </EmptyState>
+      )}
 
-      {/* New Workflow Dialog */}
-      <Dialog open={showNewWorkflowDialog} onClose={() => setShowNewWorkflowDialog(false)} fullWidth maxWidth="sm">
-        <DialogTitle>Create New Workflow</DialogTitle>
-        <DialogContent>
-          <TextField
-            autoFocus
-            margin="dense"
-            id="name"
-            label="Workflow Name"
-            type="text"
-            fullWidth
-            variant="outlined"
-            value={newWorkflowName}
-            onChange={(e) => setNewWorkflowName(e.target.value)}
-            sx={{ mt: 1 }}
-            placeholder="e.g., 1ABC Lysozyme Analysis, 1INS Insulin Study"
-            helperText="Include a 4-character PDB ID (e.g., 1ABC, 1INS) to automatically load protein structures"
-          />
-          <TextField
-            margin="dense"
-            id="description"
-            label="Description (optional)"
-            type="text"
-            fullWidth
-            variant="outlined"
-            multiline
-            rows={3}
-            value={newWorkflowDescription}
-            onChange={(e) => setNewWorkflowDescription(e.target.value)}
-            sx={{ mt: 2 }}
-            placeholder="Describe what this workflow will analyze..."
-          />
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setShowNewWorkflowDialog(false)}>Cancel</Button>
-          <Button onClick={handleCreateWorkflow} variant="contained">Create</Button>
-        </DialogActions>
+      <Dialog
+        open={showNewWorkflowDialog}
+        onClose={() => setShowNewWorkflowDialog(false)}
+        title="Create a workflow"
+        description="Name it after the target you are studying."
+        actions={
+          <>
+            <Button variant="ghost" onClick={() => setShowNewWorkflowDialog(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleCreateWorkflow} disabled={!newWorkflowName.trim()}>
+              Create
+            </Button>
+          </>
+        }
+      >
+        <Field
+          id="workflow-name"
+          label="Workflow name"
+          value={newWorkflowName}
+          onChange={(e) => setNewWorkflowName(e.target.value)}
+          placeholder="e.g. 1ABC Lysozyme Analysis"
+          helper="Include a four-character PDB ID, such as 1ABC, and the structure is fetched for you."
+        />
+        <Field
+          id="workflow-description"
+          label="Description (optional)"
+          multiline
+          rows={3}
+          value={newWorkflowDescription}
+          onChange={(e) => setNewWorkflowDescription(e.target.value)}
+          placeholder="What this workflow is for…"
+        />
       </Dialog>
 
-      {/* Delete Confirmation Dialog */}
-      <Dialog open={showDeleteDialog} onClose={closeDeleteDialog} fullWidth maxWidth="xs">
-        <DialogTitle>Delete Workflow?</DialogTitle>
-        <DialogContent>
-          <Typography>
-            Are you sure you want to delete the workflow "{workflowToDelete?.name}"? This action cannot be undone.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={closeDeleteDialog}>Cancel</Button>
-          <Button onClick={handleDeleteWorkflow} color="error" variant="contained">Delete</Button>
-        </DialogActions>
-      </Dialog>
-      
-      {/* Onboarding System */}
+      <Dialog
+        open={showDeleteDialog}
+        onClose={closeDeleteDialog}
+        maxWidth="max-w-md"
+        title="Delete this workflow?"
+        description={
+          workflowToDelete
+            ? `"${workflowToDelete.name}" and its local records will be removed. Stages already committed stay on the ledger, because the ledger cannot be rewritten.`
+            : undefined
+        }
+        actions={
+          <>
+            <Button variant="ghost" onClick={closeDeleteDialog}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={handleDeleteWorkflow}>
+              Delete
+            </Button>
+          </>
+        }
+      />
+
       <OnboardingManager userId={userId} />
-    </Container>
+    </div>
   );
 }

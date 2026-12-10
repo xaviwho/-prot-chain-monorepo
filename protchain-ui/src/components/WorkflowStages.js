@@ -2,31 +2,17 @@
 
 import { useState, useEffect } from 'react';
 import {
-  Box,
-  Paper,
-  Typography,
-  Button,
-  TextField,
   Alert,
-  CircularProgress,
+  Button,
   Card,
-  CardContent,
-  Grid,
+  CardBody,
   Chip,
-  LinearProgress,
-  ToggleButton,
-  ToggleButtonGroup,
-} from '@mui/material';
-import {
-  Biotech,
-  Science,
-  Search,
-  Timeline,
-  TrendingUp,
-  CheckCircle,
-  PlayArrow,
-  CloudUpload,
-} from '@mui/icons-material';
+  Field,
+  ProgressBar,
+  Spinner,
+  ToggleGroup,
+} from '@/components/ui';
+import { StageIcon, CheckIcon, PlayIcon, UploadIcon } from '@/components/StageIcons';
 import { getIpfsGatewayUrl } from '@/lib/api';
 import { colors, stageState } from '@/lib/designTokens.mjs';
 
@@ -137,33 +123,33 @@ export default function WorkflowStages({
   const stages = [
     {
       id: 'structure_preparation',
-      title: 'Structure Preparation',
-      description: 'Process and validate protein structure',
-      icon: <Biotech />,
+      title: 'Structure preparation',
+      action: 'Prepare structure',
+      description: 'Fetch a structure from the PDB, then clean and validate it for use downstream.',
     },
     {
       id: 'binding_site_analysis',
-      title: 'Binding Site Analysis',
-      description: 'Identify potential drug binding sites',
-      icon: <Science />,
+      title: 'Binding site analysis',
+      action: 'Find binding sites',
+      description: 'Locate candidate pockets on the prepared structure and rank them by druggability.',
     },
     {
       id: 'virtual_screening',
-      title: 'Virtual Screening',
-      description: 'Screen compound libraries for potential hits',
-      icon: <Search />,
+      title: 'Virtual screening',
+      action: 'Run screening',
+      description: 'Dock a compound library into the chosen pocket and score the poses.',
     },
     {
       id: 'molecular_dynamics',
-      title: 'Molecular Dynamics',
-      description: 'Simulate protein-ligand interactions',
-      icon: <Timeline />,
+      title: 'Molecular dynamics',
+      action: 'Run simulation',
+      description: 'Minimise and simulate the top complexes to see which hold together.',
     },
     {
       id: 'lead_optimization',
-      title: 'Lead Optimization',
-      description: 'Optimize lead compounds for drug development',
-      icon: <TrendingUp />,
+      title: 'Lead optimisation',
+      action: 'Optimise leads',
+      description: 'Assess the surviving compounds on drug-likeness and decide what advances.',
     },
   ];
 
@@ -531,421 +517,386 @@ export default function WorkflowStages({
     }
   };
 
-  const renderStageCard = (stage, index) => {
+
+  const COMPOUND_LIBRARIES = [
+    { value: 'fda_approved', label: 'FDA approved (41)' },
+    { value: 'fragments', label: 'Fragment set (15)' },
+    { value: 'custom', label: 'Upload your own' },
+  ];
+
+  const DOCKING_METHODS = [
+    { value: 'physics', label: 'Fast scoring' },
+    { value: 'vina', label: 'Full docking' },
+  ];
+
+  const renderBlockchainRecord = (stage) => {
+    const stageData = workflowData?.blockchainByStage?.[stage.id];
+    const fallbackData = workflowData?.blockchain;
+    const txHash = stageData?.txHash || fallbackData?.transaction_hash;
+    const ipfsHash = stageData?.ipfsHash || fallbackData?.ipfs_hash;
+
+    if (!txHash && !ipfsHash) return null;
+
+    return (
+      <div className="mb-4 rounded border border-success/30 bg-success-soft px-3 py-2.5">
+        <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-success mb-1.5">
+          <CheckIcon width={14} height={14} /> Recorded on chain
+        </p>
+        <dl className="space-y-1">
+          {txHash && (
+            <div className="flex items-baseline gap-2 text-[12px]">
+              <dt className="text-ink-muted w-10 shrink-0">Tx</dt>
+              <dd className="min-w-0">
+                <a
+                  href={`https://purechain-explorer.onrender.com/tx/${txHash}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono text-primary underline underline-offset-2 break-all"
+                >
+                  {txHash.substring(0, 16)}…
+                </a>
+              </dd>
+            </div>
+          )}
+          {ipfsHash && (
+            <div className="flex items-baseline gap-2 text-[12px]">
+              <dt className="text-ink-muted w-10 shrink-0">IPFS</dt>
+              <dd className="min-w-0">
+                <a
+                  href={`${getIpfsGatewayUrl()}/ipfs/${ipfsHash}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono text-primary underline underline-offset-2 break-all"
+                >
+                  {ipfsHash.substring(0, 16)}…
+                </a>
+              </dd>
+            </div>
+          )}
+        </dl>
+      </div>
+    );
+  };
+
+  const renderStageCard = (stage) => {
     const status = getStageStatus(stage.id);
     const isActive = status === 'active';
     const isCompleted = status === 'completed';
     const isDone = isCompleted;
     const isPending = status === 'pending';
     const isClickable = isDone && onStageClick;
+    const state = stageState[status] || stageState.pending;
+
+    const actionDisabled =
+      loading ||
+      (stage.id === 'structure_preparation' && !pdbId.trim()) ||
+      (stage.id === 'virtual_screening' && compoundSource === 'custom' && !customCompoundsReady);
+
+    const body = (
+      <>
+        <div className="flex items-start gap-3 mb-3">
+          <span
+            className="shrink-0 inline-flex items-center justify-center w-10 h-10 rounded-full"
+            style={{
+              backgroundColor: isCompleted ? colors.success : state.soft,
+              color: isCompleted ? colors.paper : stageColor(status),
+            }}
+          >
+            {isCompleted ? <CheckIcon /> : <StageIcon stage={stage.id} />}
+          </span>
+          <div className="min-w-0 flex-1">
+            <h3 className="font-display text-[18px] font-semibold leading-snug mb-1.5">
+              {stage.title}
+            </h3>
+            <Chip tone={isCompleted ? 'success' : isActive ? 'info' : 'neutral'}>
+              {state.label}
+            </Chip>
+          </div>
+        </div>
+
+        <p className="text-[13.5px] text-ink-soft leading-relaxed mb-4">{stage.description}</p>
+
+        {/* Virtual screening options */}
+        {stage.id === 'virtual_screening' && isActive && !isDone && (
+          <div className="mb-4 space-y-4">
+            <div>
+              <p className="text-[13px] font-semibold mb-2">Docking method</p>
+              <ToggleGroup
+                label="Docking method"
+                value={dockingMethod}
+                onChange={setDockingMethod}
+                options={DOCKING_METHODS}
+              />
+              {dockingMethod === 'vina' && (
+                <p className="mt-2 text-[12.5px] text-ink-muted leading-relaxed">
+                  Full docking searches for 3D poses rather than scoring a fixed one. It is the
+                  more faithful of the two and takes roughly 5–10 minutes on the FDA library.
+                </p>
+              )}
+              {dockingMethod === 'physics' && (
+                <p className="mt-2 text-[12.5px] text-ink-muted leading-relaxed">
+                  Fast scoring ranks compounds without searching for a pose. Useful for triage,
+                  not for a binding claim.
+                </p>
+              )}
+            </div>
+
+            <div>
+              <p className="text-[13px] font-semibold mb-2">Compound library</p>
+              <ToggleGroup
+                label="Compound library"
+                value={compoundSource}
+                onChange={(val) => {
+                  setCompoundSource(val);
+                  setError(null);
+                }}
+                options={COMPOUND_LIBRARIES}
+              />
+            </div>
+
+            {compoundSource === 'custom' && (
+              <div className="rounded border border-dashed border-hairline-strong bg-surface-muted p-3">
+                {!customCompoundsReady ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
+                      <label
+                        className={[
+                          'inline-flex items-center gap-2 rounded font-semibold text-[13px] px-3 py-2 min-h-[44px]',
+                          'bg-surface text-ink border border-hairline-strong cursor-pointer hover:bg-surface-muted',
+                          uploadingCompounds ? 'opacity-50 pointer-events-none' : '',
+                        ].join(' ')}
+                      >
+                        <UploadIcon />
+                        <span className="max-w-[16ch] truncate">
+                          {compoundFile ? compoundFile.name : 'Choose CSV or SDF'}
+                        </span>
+                        <input
+                          type="file"
+                          className="sr-only"
+                          accept=".csv,.sdf"
+                          disabled={uploadingCompounds}
+                          onChange={(e) => setCompoundFile(e.target.files?.[0] || null)}
+                        />
+                      </label>
+                      <Button
+                        size="sm"
+                        onClick={handleCompoundUpload}
+                        disabled={!compoundFile || uploadingCompounds}
+                      >
+                        {uploadingCompounds ? <Spinner size={16} label="Parsing" /> : 'Upload and parse'}
+                      </Button>
+                    </div>
+                    <p className="text-[12.5px] text-ink-muted leading-relaxed">
+                      A CSV needs a <strong className="font-semibold">name</strong> and a{' '}
+                      <strong className="font-semibold">smiles</strong> column. Up to 20 MB.
+                    </p>
+                  </>
+                ) : (
+                  <div>
+                    <div className="flex items-center gap-2 mb-3">
+                      <Chip tone="success">{compoundCount} compounds parsed</Chip>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setCustomCompoundsReady(false);
+                          setCompoundFile(null);
+                          setCompoundCount(0);
+                          setCompoundWarnings([]);
+                          setRangeStart(1);
+                          setRangeEnd(500);
+                        }}
+                      >
+                        Change
+                      </Button>
+                    </div>
+
+                    <p className="text-[13px] font-semibold mb-2">Which molecules to dock</p>
+                    <div className="flex flex-wrap items-end gap-2 mb-1.5">
+                      <Field
+                        id="range-start"
+                        label="From"
+                        type="number"
+                        className="w-24"
+                        min={1}
+                        max={compoundCount}
+                        value={rangeStart}
+                        onChange={(e) => {
+                          const v = Math.max(1, Math.min(Number(e.target.value) || 1, compoundCount));
+                          setRangeStart(v);
+                          if (v > rangeEnd) setRangeEnd(v);
+                        }}
+                      />
+                      <Field
+                        id="range-end"
+                        label="To"
+                        type="number"
+                        className="w-24"
+                        min={rangeStart}
+                        max={compoundCount}
+                        value={rangeEnd}
+                        onChange={(e) => {
+                          const v = Math.max(
+                            rangeStart,
+                            Math.min(Number(e.target.value) || rangeStart, compoundCount)
+                          );
+                          setRangeEnd(v);
+                        }}
+                      />
+                      <span className="text-[12.5px] text-ink-muted pb-3">of {compoundCount}</span>
+                    </div>
+                    <p className="text-[12.5px] text-ink-muted">
+                      Will dock{' '}
+                      <strong className="font-semibold tnum">
+                        {Math.max(0, rangeEnd - rangeStart + 1)}
+                      </strong>{' '}
+                      molecule{rangeEnd - rangeStart !== 0 ? 's' : ''}.
+                    </p>
+
+                    {compoundWarnings.length > 0 && (
+                      <Alert severity="warning" className="mt-3">
+                        <span className="text-[12.5px]">
+                          {compoundWarnings.length} warning
+                          {compoundWarnings.length > 1 ? 's' : ''}: {compoundWarnings[0]}
+                          {compoundWarnings.length > 1 &&
+                            ` (and ${compoundWarnings.length - 1} more)`}
+                        </span>
+                      </Alert>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* On-chain record for completed stages */}
+        {isCompleted && renderBlockchainRecord(stage)}
+
+        {/* Molecular dynamics parameters */}
+        {stage.id === 'molecular_dynamics' && isActive && !isDone && (
+          <div className="mb-4">
+            <p className="text-[12.5px] text-ink-muted leading-relaxed mb-3">
+              Minimises and analyses the stability of the top compounds from virtual screening,
+              using Lennard-Jones, Coulomb and hydrogen-bond terms.
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              <Field
+                id="md-temperature"
+                label="Temp (K)"
+                type="number"
+                min={200}
+                max={500}
+                disabled={loading}
+                value={mdTemperature}
+                onChange={(e) => setMdTemperature(Number(e.target.value))}
+              />
+              <Field
+                id="md-steps"
+                label="Steps"
+                type="number"
+                min={1000}
+                max={50000}
+                step={1000}
+                disabled={loading}
+                value={mdSteps}
+                onChange={(e) => setMdSteps(Number(e.target.value))}
+              />
+              <Field
+                id="md-max-compounds"
+                label="Compounds"
+                type="number"
+                min={1}
+                max={50}
+                disabled={loading}
+                value={mdMaxCompounds}
+                onChange={(e) => setMdMaxCompounds(Number(e.target.value))}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Structure preparation input */}
+        {stage.id === 'structure_preparation' && isActive && !isDone && (
+          <Field
+            id="pdb-id"
+            label="PDB ID"
+            className="mb-4"
+            placeholder="e.g. 1ABC"
+            disabled={loading}
+            value={pdbId}
+            onChange={(e) => setPdbId(e.target.value.toUpperCase())}
+          />
+        )}
+
+        {isActive && !isDone && (
+          <Button
+            fullWidth
+            onClick={() => handleStageAction(stage.id)}
+            disabled={actionDisabled}
+          >
+            {loading ? <Spinner size={16} label="Running" /> : <PlayIcon />}
+            {loading ? 'Running…' : stage.action}
+          </Button>
+        )}
+
+        {isClickable && (
+          <p className="mt-3 text-[12.5px] text-ink-muted">Select this card to see its results.</p>
+        )}
+      </>
+    );
 
     return (
-      <Grid item xs={12} md={6} lg={4} key={stage.id}>
-        <Card
-          onClick={isClickable ? () => onStageClick(stage.id) : undefined}
-          sx={{
-            height: '100%',
-            border: isActive
-              ? `2px solid ${stageColor(status)}`
-              : `1px solid ${colors.hairline}`,
-            boxShadow: 'none',
-            opacity: isPending ? 0.6 : 1,
-            cursor: isClickable ? 'pointer' : 'default',
-            '&:hover': isClickable ? { boxShadow: 4, transform: 'translateY(-2px)', transition: 'all 0.2s' } : {},
-          }}
-        >
-          <CardContent>
-            <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-              <Box
-                sx={{
-                  p: 1,
-                  borderRadius: '50%',
-                  backgroundColor: isCompleted ? colors.success : stageState[status]?.soft,
-                  color: isCompleted ? colors.paper : stageColor(status),
-                  mr: 2
-                }}
-              >
-                {isCompleted ? <CheckCircle /> : stage.icon}
-              </Box>
-              <Box sx={{ flexGrow: 1 }}>
-                <Typography variant="h6" component="h3">
-                  {stage.title}
-                </Typography>
-                <Chip
-                  label={status.toUpperCase()}
-                  size="small"
-                  color={isCompleted ? 'success' : isActive ? 'primary' : 'default'}
-                />
-                {isClickable && (
-                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
-                    Click to view results
-                  </Typography>
-                )}
-              </Box>
-            </Box>
-            
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              {stage.description}
-            </Typography>
-
-            {/* Docking method and compound library selector for virtual screening */}
-            {stage.id === 'virtual_screening' && isActive && (
-              <Box sx={{ mb: 2 }}>
-                <Typography variant="subtitle2" sx={{ mb: 1 }}>
-                  Docking Method
-                </Typography>
-                <ToggleButtonGroup
-                  value={dockingMethod}
-                  exclusive
-                  onChange={(e, val) => {
-                    if (val !== null) setDockingMethod(val);
-                  }}
-                  size="small"
-                  fullWidth
-                  sx={{ mb: 2 }}
-                >
-                  <ToggleButton value="physics" sx={{ textTransform: 'none', fontSize: '0.75rem' }}>
-                    Fast Scoring
-                  </ToggleButton>
-                  <ToggleButton value="vina" sx={{ textTransform: 'none', fontSize: '0.75rem' }}>
-                    Vina Docking
-                  </ToggleButton>
-                </ToggleButtonGroup>
-                {dockingMethod === 'vina' && (
-                  <Alert severity="info" sx={{ mb: 2, py: 0 }}>
-                    <Typography variant="caption">
-                      AutoDock Vina performs real molecular docking with 3D pose prediction. Estimated time: 5-10 min for FDA library.
-                    </Typography>
-                  </Alert>
-                )}
-
-                <Typography variant="subtitle2" sx={{ mb: 1 }}>
-                  Compound Library
-                </Typography>
-                <ToggleButtonGroup
-                  value={compoundSource}
-                  exclusive
-                  onChange={(e, val) => {
-                    if (val !== null) {
-                      setCompoundSource(val);
-                      setError(null);
-                    }
-                  }}
-                  size="small"
-                  fullWidth
-                  sx={{ mb: 1.5 }}
-                >
-                  <ToggleButton value="fda_approved" sx={{ textTransform: 'none', fontSize: '0.75rem' }}>
-                    FDA Approved (41)
-                  </ToggleButton>
-                  <ToggleButton value="fragments" sx={{ textTransform: 'none', fontSize: '0.75rem' }}>
-                    Fragments (15)
-                  </ToggleButton>
-                  <ToggleButton value="custom" sx={{ textTransform: 'none', fontSize: '0.75rem' }}>
-                    Custom Upload
-                  </ToggleButton>
-                </ToggleButtonGroup>
-
-                {compoundSource === 'custom' && (
-                  <Box sx={{
-                    p: 1.5,
-                    border: '1px dashed #bbb',
-                    borderRadius: 1,
-                    backgroundColor: '#fafafa',
-                  }}>
-                    {!customCompoundsReady ? (
-                      <>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-                          <Button
-                            variant="outlined"
-                            component="label"
-                            size="small"
-                            startIcon={<CloudUpload />}
-                            disabled={uploadingCompounds}
-                            sx={{ textTransform: 'none' }}
-                          >
-                            {compoundFile ? compoundFile.name : 'Choose CSV / SDF'}
-                            <input
-                              type="file"
-                              hidden
-                              accept=".csv,.sdf"
-                              onChange={(e) => setCompoundFile(e.target.files?.[0] || null)}
-                            />
-                          </Button>
-                          <Button
-                            variant="contained"
-                            size="small"
-                            onClick={handleCompoundUpload}
-                            disabled={!compoundFile || uploadingCompounds}
-                            sx={{ textTransform: 'none' }}
-                          >
-                            {uploadingCompounds ? (
-                              <CircularProgress size={18} sx={{ color: 'white' }} />
-                            ) : (
-                              'Upload & Parse'
-                            )}
-                          </Button>
-                        </Box>
-                        <Typography variant="caption" color="text.secondary">
-                          CSV needs <strong>name</strong> and <strong>smiles</strong> columns. Max 20 MB file size.
-                        </Typography>
-                      </>
-                    ) : (
-                      <Box>
-                        <Box sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
-                          <Chip
-                            label={`${compoundCount} compounds parsed`}
-                            color="success"
-                            size="small"
-                            sx={{ mr: 1 }}
-                          />
-                          <Button
-                            size="small"
-                            onClick={() => {
-                              setCustomCompoundsReady(false);
-                              setCompoundFile(null);
-                              setCompoundCount(0);
-                              setCompoundWarnings([]);
-                              setRangeStart(1);
-                              setRangeEnd(500);
-                            }}
-                            sx={{ textTransform: 'none', fontSize: '0.7rem' }}
-                          >
-                            Change
-                          </Button>
-                        </Box>
-
-                        {/* Molecule range selector */}
-                        <Typography variant="caption" sx={{ fontWeight: 600, display: 'block', mb: 0.5 }}>
-                          Docking Range (select which molecules to dock)
-                        </Typography>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
-                          <TextField
-                            type="number"
-                            size="small"
-                            label="From"
-                            value={rangeStart}
-                            onChange={(e) => {
-                              const v = Math.max(1, Math.min(Number(e.target.value) || 1, compoundCount));
-                              setRangeStart(v);
-                              if (v > rangeEnd) setRangeEnd(v);
-                            }}
-                            inputProps={{ min: 1, max: compoundCount }}
-                            sx={{ width: 90, '& input': { py: 0.75, fontSize: '0.8rem' } }}
-                          />
-                          <Typography variant="caption" color="text.secondary">to</Typography>
-                          <TextField
-                            type="number"
-                            size="small"
-                            label="To"
-                            value={rangeEnd}
-                            onChange={(e) => {
-                              const v = Math.max(rangeStart, Math.min(Number(e.target.value) || rangeStart, compoundCount));
-                              setRangeEnd(v);
-                            }}
-                            inputProps={{ min: rangeStart, max: compoundCount }}
-                            sx={{ width: 90, '& input': { py: 0.75, fontSize: '0.8rem' } }}
-                          />
-                          <Typography variant="caption" color="text.secondary">
-                            of {compoundCount}
-                          </Typography>
-                        </Box>
-                        <Typography variant="caption" color="text.secondary">
-                          Will dock <strong>{Math.max(0, rangeEnd - rangeStart + 1)}</strong> molecule{rangeEnd - rangeStart !== 0 ? 's' : ''}
-                        </Typography>
-
-                        {compoundWarnings.length > 0 && (
-                          <Alert severity="warning" sx={{ mt: 1, py: 0 }}>
-                            <Typography variant="caption">
-                              {compoundWarnings.length} warning{compoundWarnings.length > 1 ? 's' : ''}: {compoundWarnings[0]}
-                              {compoundWarnings.length > 1 && ` (+${compoundWarnings.length - 1} more)`}
-                            </Typography>
-                          </Alert>
-                        )}
-                      </Box>
-                    )}
-                  </Box>
-                )}
-              </Box>
-            )}
-
-            {/* Show blockchain/IPFS verification links for completed stages (stage-specific) */}
-            {isCompleted && (workflowData?.blockchainByStage?.[stage.id] || workflowData?.blockchain) && (
-              <Box sx={{ mb: 2 }}>
-                <Typography variant="body2" color="success.main" sx={{ mb: 1, fontWeight: 'bold' }}>
-                  ✓ Blockchain Verified
-                </Typography>
-                {/* Display stage-specific blockchain data if available, otherwise use fallback */}
-                {(() => {
-                  const stageData = workflowData?.blockchainByStage?.[stage.id];
-                  const fallbackData = workflowData?.blockchain;
-                  const txHash = stageData?.txHash || fallbackData?.transaction_hash;
-                  const ipfsHash = stageData?.ipfsHash || fallbackData?.ipfs_hash;
-                  
-                  return (
-                    <>
-                      {txHash && (
-                        <Typography variant="caption" sx={{ display: 'block', mb: 0.5 }}>
-                          <strong>Tx:</strong>{' '}
-                          <a
-                            href={`https://purechain-explorer.onrender.com/tx/${txHash}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{ color: '#1976d2', textDecoration: 'none' }}
-                          >
-                            {txHash.substring(0, 10)}...
-                          </a>
-                        </Typography>
-                      )}
-                      {ipfsHash && (
-                        <Typography variant="caption" sx={{ display: 'block' }}>
-                          <strong>IPFS:</strong> 
-                          <a 
-                            href={`${getIpfsGatewayUrl()}/ipfs/${ipfsHash}`}
-                            target="_blank" 
-                            rel="noopener noreferrer"
-                            style={{ color: '#1976d2', textDecoration: 'none' }}
-                          >
-                            {ipfsHash.substring(0, 10)}...
-                          </a>
-                        </Typography>
-                      )}
-                    </>
-                  );
-                })()}
-              </Box>
-            )}
-            
-            {/* MD simulation parameters */}
-            {stage.id === 'molecular_dynamics' && isActive && !isDone && (
-              <Box sx={{ mb: 2 }}>
-                <Alert severity="info" sx={{ mb: 2, py: 0 }}>
-                  <Typography variant="caption">
-                    Runs energy minimisation &amp; stability analysis on top compounds from virtual screening.
-                    Uses Lennard-Jones, Coulomb, and H-bond potentials.
-                  </Typography>
-                </Alert>
-                <Box sx={{ display: 'flex', gap: 1, mb: 1 }}>
-                  <TextField
-                    label="Temperature (K)"
-                    type="number"
-                    value={mdTemperature}
-                    onChange={(e) => setMdTemperature(Number(e.target.value))}
-                    size="small"
-                    sx={{ flex: 1 }}
-                    inputProps={{ min: 200, max: 500 }}
-                    disabled={loading}
-                  />
-                  <TextField
-                    label="Steps"
-                    type="number"
-                    value={mdSteps}
-                    onChange={(e) => setMdSteps(Number(e.target.value))}
-                    size="small"
-                    sx={{ flex: 1 }}
-                    inputProps={{ min: 1000, max: 50000, step: 1000 }}
-                    disabled={loading}
-                  />
-                  <TextField
-                    label="Max Compounds"
-                    type="number"
-                    value={mdMaxCompounds}
-                    onChange={(e) => setMdMaxCompounds(Number(e.target.value))}
-                    size="small"
-                    sx={{ flex: 1 }}
-                    inputProps={{ min: 1, max: 50 }}
-                    disabled={loading}
-                  />
-                </Box>
-              </Box>
-            )}
-
-            {stage.id === 'structure_preparation' && isActive && !isDone && (
-              <Box sx={{ mb: 2 }}>
-                <TextField
-                  label="PDB ID"
-                  value={pdbId}
-                  onChange={(e) => setPdbId(e.target.value.toUpperCase())}
-                  placeholder="e.g., 1ABC"
-                  size="small"
-                  fullWidth
-                  disabled={loading}
-                  sx={{ mb: 1 }}
-                />
-              </Box>
-            )}
-
-            {(isActive && !isDone) && (
-              <Button
-                variant="contained"
-                onClick={() => handleStageAction(stage.id)}
-                disabled={loading || (stage.id === 'structure_preparation' && !pdbId.trim()) || (stage.id === 'virtual_screening' && compoundSource === 'custom' && !customCompoundsReady)}
-                startIcon={loading ? <CircularProgress size={20} /> : <PlayArrow />}
-                fullWidth
-                sx={{ backgroundColor: colors.primary, '&:hover': { backgroundColor: colors.primaryDark } }}
-              >
-                {loading ? 'Processing...' : `Run ${stage.title}`}
-              </Button>
-            )}
-          </CardContent>
-        </Card>
-      </Grid>
+      <Card
+        key={stage.id}
+        as={isClickable ? 'button' : 'div'}
+        type={isClickable ? 'button' : undefined}
+        onClick={isClickable ? () => onStageClick(stage.id) : undefined}
+        className={[
+          'h-full text-left transition-shadow',
+          isActive ? 'border-primary' : '',
+          isPending ? 'opacity-60' : '',
+          isClickable ? 'w-full cursor-pointer hover:shadow-card' : '',
+        ].join(' ')}
+      >
+        <CardBody className="p-5">{body}</CardBody>
+      </Card>
     );
   };
 
+  const total = stages.length;
+  const completed = stages.filter((s) => getStageStatus(s.id) === 'completed').length;
+  const percentage = total > 0 ? (completed / total) * 100 : 0;
+
   return (
-    <Box sx={{ width: '100%' }}>
-      <Typography variant="h5" gutterBottom sx={{ mb: 3 }}>
-        Drug Discovery Pipeline
-      </Typography>
-      
-      {/* Progress indicator */}
-      <Paper sx={{ p: 2, mb: 3 }}>
-        <Typography variant="subtitle1" gutterBottom>
-          Pipeline Progress
-        </Typography>
-        {(() => {
-          const total = stages.length;
-          const completed = stages.filter(s => getStageStatus(s.id) === 'completed').length;
-          const percentage = total > 0 ? (completed / total) * 100 : 0;
-          return (
-            <>
-              <LinearProgress
-                variant="determinate"
-                value={percentage}
-                sx={{
-                  height: 8,
-                  borderRadius: 4,
-                  backgroundColor: 'rgba(76, 175, 80, 0.15)',
-                  '& .MuiLinearProgress-bar': {
-                    borderRadius: 4,
-                    backgroundColor: '#4CAF50',
-                  },
-                }}
-              />
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                {completed} of {total} stages completed
-              </Typography>
-            </>
-          );
-        })()}
-      </Paper>
-      
+    <div className="w-full">
+      <div className="mb-6">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+          <h2 className="font-display text-[22px] font-semibold tracking-[-0.01em]">
+            Pipeline
+          </h2>
+          <p className="text-[13px] text-ink-muted tnum">
+            {completed} of {total} stages recorded
+          </p>
+        </div>
+        <ProgressBar value={percentage} label="Pipeline progress" />
+      </div>
+
       {error && (
-        <Alert severity="error" sx={{ mb: 2 }}>
+        <Alert severity="error" className="mb-4" onClose={() => setError(null)}>
           {error}
         </Alert>
       )}
-      
+
       {success && (
-        <Alert severity="success" sx={{ mb: 2 }}>
+        <Alert severity="success" className="mb-4" onClose={() => setSuccess(null)}>
           {success}
         </Alert>
       )}
-      
-      <Grid container spacing={3}>
-        {stages.map((stage, index) => renderStageCard(stage, index))}
-      </Grid>
-    </Box>
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {stages.map((stage) => renderStageCard(stage))}
+      </div>
+    </div>
   );
 }
