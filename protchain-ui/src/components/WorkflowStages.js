@@ -28,6 +28,7 @@ import {
   CloudUpload,
 } from '@mui/icons-material';
 import { getIpfsGatewayUrl } from '@/lib/api';
+import { colors, stageState } from '@/lib/designTokens.mjs';
 
 export default function WorkflowStages({
   workflowId,
@@ -139,37 +140,43 @@ export default function WorkflowStages({
       title: 'Structure Preparation',
       description: 'Process and validate protein structure',
       icon: <Biotech />,
-      color: '#4CAF50',
     },
     {
       id: 'binding_site_analysis',
       title: 'Binding Site Analysis',
       description: 'Identify potential drug binding sites',
       icon: <Science />,
-      color: '#66BB6A',
     },
     {
       id: 'virtual_screening',
       title: 'Virtual Screening',
       description: 'Screen compound libraries for potential hits',
       icon: <Search />,
-      color: '#81C784',
     },
     {
       id: 'molecular_dynamics',
       title: 'Molecular Dynamics',
       description: 'Simulate protein-ligand interactions',
       icon: <Timeline />,
-      color: '#A5D6A7',
     },
     {
       id: 'lead_optimization',
       title: 'Lead Optimization',
       description: 'Optimize lead compounds for drug development',
       icon: <TrendingUp />,
-      color: '#2E7D32',
     },
   ];
+
+  /**
+   * Colour now means state, not position.
+   *
+   * Each stage used to carry its own shade from a five-step green ramp
+   * (#4CAF50 through #2E7D32), so the colour told you where a stage sat in
+   * the list — something the numbering already said — and nothing about
+   * whether it had run. A reader could not tell a committed stage from a
+   * pending one by colour alone.
+   */
+  const stageColor = (status) => stageState[status]?.color || stageState.pending.color;
 
   const getCurrentStageIndex = () => {
     // Use workflow data from API instead of currentStage prop
@@ -538,8 +545,10 @@ export default function WorkflowStages({
           onClick={isClickable ? () => onStageClick(stage.id) : undefined}
           sx={{
             height: '100%',
-            border: isActive ? `2px solid ${stage.color}` : '1px solid #e0e0e0',
-            boxShadow: isActive ? 3 : 1,
+            border: isActive
+              ? `2px solid ${stageColor(status)}`
+              : `1px solid ${colors.hairline}`,
+            boxShadow: 'none',
             opacity: isPending ? 0.6 : 1,
             cursor: isClickable ? 'pointer' : 'default',
             '&:hover': isClickable ? { boxShadow: 4, transform: 'translateY(-2px)', transition: 'all 0.2s' } : {},
@@ -551,8 +560,8 @@ export default function WorkflowStages({
                 sx={{
                   p: 1,
                   borderRadius: '50%',
-                  backgroundColor: isCompleted ? '#4CAF50' : stage.color + '20',
-                  color: isCompleted ? 'white' : stage.color,
+                  backgroundColor: isCompleted ? colors.success : stageState[status]?.soft,
+                  color: isCompleted ? colors.paper : stageColor(status),
                   mr: 2
                 }}
               >
@@ -873,7 +882,7 @@ export default function WorkflowStages({
                 disabled={loading || (stage.id === 'structure_preparation' && !pdbId.trim()) || (stage.id === 'virtual_screening' && compoundSource === 'custom' && !customCompoundsReady)}
                 startIcon={loading ? <CircularProgress size={20} /> : <PlayArrow />}
                 fullWidth
-                sx={{ backgroundColor: stage.color }}
+                sx={{ backgroundColor: colors.primary, '&:hover': { backgroundColor: colors.primaryDark } }}
               >
                 {loading ? 'Processing...' : `Run ${stage.title}`}
               </Button>

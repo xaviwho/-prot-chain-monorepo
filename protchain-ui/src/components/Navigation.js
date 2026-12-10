@@ -49,17 +49,21 @@ export default function Navigation() {
   const isActive = (path) => pathname === path;
 
   return (
-    <nav className="bg-white border-b border-gray-100 sticky top-0 z-50">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6">
-        <div className="flex items-center justify-between h-16">
-          {/* Logo */}
-          <Link href="/" className="flex items-center shrink-0">
+    <nav className="bg-banner border-b border-banner-border sticky top-0 z-50">
+      <div className="max-w-content mx-auto px-4 sm:px-6">
+        <div className="flex items-center justify-between h-[68px] gap-4">
+          {/* Logo, with the wordmark set in the display serif beside it */}
+          <Link href="/" className="flex items-center gap-2 shrink-0">
             <Image
               src="/logo.png"
-              alt="ProtChain"
-              width={60}
-              height={60}
+              alt=""
+              width={36}
+              height={36}
+              aria-hidden="true"
             />
+            <span className="font-display text-[25px] font-bold tracking-[-0.3px] text-ink">
+              ProtChain
+            </span>
           </Link>
 
           {/* Nav Links */}
@@ -74,10 +78,10 @@ export default function Navigation() {
               <Link
                 key={href}
                 href={href}
-                className={`px-3 py-2 rounded-md text-sm font-medium transition-colors ${
+                className={`px-3 py-2 rounded text-sm transition-colors ${
                   isActive(href)
-                    ? 'text-[#16a34a] bg-[#dcfce7]'
-                    : 'text-[#64748b] hover:text-[#0f172a] hover:bg-gray-50'
+                    ? 'font-semibold text-ink border-b-2 border-success rounded-none'
+                    : 'font-medium text-ink-soft hover:text-ink hover:bg-white/50'
                 }`}
               >
                 {label}
@@ -91,18 +95,18 @@ export default function Navigation() {
               <>
                 <Link
                   href="/account"
-                  className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-gray-50 transition-colors"
+                  className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-white/60 transition-colors min-h-[44px]"
                 >
-                  <div className="w-8 h-8 rounded-full bg-[#16a34a] text-white flex items-center justify-center text-xs font-bold shrink-0">
+                  <div className="w-[34px] h-[34px] rounded-full bg-success text-paper flex items-center justify-center text-xs font-semibold shrink-0">
                     {userInitials}
                   </div>
-                  <span className="text-sm font-medium text-[#0f172a] hidden lg:inline max-w-[120px] truncate">
+                  <span className="text-sm font-medium text-ink hidden lg:inline max-w-[120px] truncate">
                     {userName}
                   </span>
                 </Link>
                 <button
                   onClick={handleLogout}
-                  className="text-sm font-medium text-[#64748b] hover:text-[#0f172a] px-3 py-2 rounded-md transition-colors"
+                  className="text-sm font-medium text-ink-soft hover:text-ink px-3 py-2 rounded transition-colors min-h-[44px]"
                 >
                   Logout
                 </button>
@@ -111,13 +115,13 @@ export default function Navigation() {
               <>
                 <Link
                   href="/login"
-                  className="text-sm font-medium text-[#64748b] hover:text-[#0f172a] px-3 py-2 transition-colors"
+                  className="text-sm font-medium text-ink-soft hover:text-ink px-3 py-2 transition-colors min-h-[44px] flex items-center"
                 >
                   Log in
                 </Link>
                 <Link
                   href="/signup"
-                  className="text-sm font-medium bg-[#16a34a] text-white px-4 py-2 rounded-full hover:bg-[#15803d] transition-colors"
+                  className="text-sm font-semibold bg-primary text-paper px-4 py-2 rounded hover:bg-primary-dark transition-colors min-h-[44px] flex items-center"
                 >
                   Sign Up
                 </Link>

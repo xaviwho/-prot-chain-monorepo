@@ -2,69 +2,119 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Design tokens as CSS custom properties.
+ *
+ * These mirror src/lib/designTokens.mjs. Change a value there and here
+ * together — Tailwind and the MUI theme read the token file, hand-written CSS
+ * reads these variables.
+ *
+ * The previous palette (--primary: #16a34a, Arial body text) is gone. The
+ * dark-theme block that followed it is gone too: it was a pile of
+ * `!important` overrides aimed at MUI class names, written because the app
+ * had no MUI theme. There is a theme now, so colour belongs in it.
+ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-  --primary: #16a34a;
-  --primary-dark: #15803d;
-  --primary-light: #dcfce7;
-  --dark: #0f172a;
-  --dark-mid: #1e293b;
-  --gray: #64748b;
-  --light-gray: #f8fafc;
+  /* Surfaces */
+  --paper: #f7f5ef;
+  --surface: #ffffff;
+  --surface-muted: #f3f0e7;
+  --banner: #d9e8d2;
+  --banner-border: #bfd6b6;
+
+  /* Text */
+  --ink: #16261d;
+  --ink-soft: #4a5b52;
+  --ink-muted: #6b7a72;
+  --ink-faint: #9a9486;
+
+  /* Lines */
+  --hairline: #e3dfd2;
+  --hairline-strong: #d5d0c0;
+
+  /* Action */
+  --primary: #1a4c8b;
+  --primary-dark: #123766;
+  --primary-soft: #e7edf5;
+
+  /* States */
+  --success: #2f7d5b;
+  --success-soft: #e8f2ec;
+  --caveat: #d2601a;
+  --caveat-soft: #fbf0e8;
+  --danger: #b23a48;
+  --danger-soft: #fbedef;
+
+  /* Dark panels */
+  --deep: #16261d;
+  --deep-alt: #101c16;
+  --deep-line: #2c3f34;
+  --on-deep: #e8f2ec;
+  --on-deep-muted: #8fa99b;
+
+  /* Molecular rendering */
+  --helix: #5fa98a;
+  --sheet: #4e95c9;
+  --ligand: #e8b04b;
+  --pocket: #d2601a;
+
+  /* Aliases kept for existing `var(--background)` / `var(--foreground)` use */
+  --background: var(--paper);
+  --foreground: var(--ink);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+/*
+ * No prefers-color-scheme block. The old one flipped --background to #0a0a0a
+ * while every page kept its hardcoded white panels, so a reader in dark mode
+ * got white cards on a black page. A real dark theme is a separate piece of
+ * work; until then the interface is light and consistent.
+ */
+
+html {
+  background: var(--paper);
 }
 
 body {
-  color: var(--foreground);
-  background: var(--background);
-  font-family: Arial, Helvetica, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  font-family: var(--font-body), 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
-/* Dark mode styles */
-[data-theme="dark"] {
-  --background: #121212;
-  --foreground: #ffffff;
+/*
+ * Headings carry the serif. Set here rather than per-page so a heading in an
+ * MUI screen and one in a Tailwind screen match without either knowing about
+ * the other.
+ */
+h1, h2, h3, h4, h5, h6 {
+  font-family: var(--font-display), 'Spectral', Georgia, serif;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
 }
 
-[data-theme="dark"] body {
-  background-color: #121212;
-  color: #ffffff;
+/*
+ * Figures line up in columns. Tabular numerals matter wherever a reader
+ * compares values down a table — docking scores, volumes, hashes.
+ */
+.tnum,
+table td,
+table th {
+  font-variant-numeric: tabular-nums;
 }
 
-[data-theme="dark"] .MuiPaper-root {
-  background-color: #1e1e1e !important;
-  color: #ffffff !important;
+code, kbd, samp, pre {
+  font-family: var(--font-mono), 'IBM Plex Mono', ui-monospace, monospace;
 }
 
-[data-theme="dark"] .MuiCard-root {
-  background-color: #1e1e1e !important;
-  color: #ffffff !important;
+/* Visible focus everywhere, including for keyboard users inside MUI. */
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
-[data-theme="dark"] .MuiTypography-root {
-  color: #ffffff !important;
-}
-
-[data-theme="dark"] .MuiTextField-root .MuiInputBase-root {
-  background-color: #2a2a2a !important;
-  color: #ffffff !important;
-}
-
-[data-theme="dark"] .MuiTextField-root .MuiInputLabel-root {
-  color: #cccccc !important;
-}
-
-[data-theme="dark"] .MuiAppBar-root {
-  background-color: #1e1e1e !important;
-}
-
-[data-theme="dark"] .MuiDrawer-paper {
-  background-color: #1e1e1e !important;
+::selection {
+  background: var(--success-soft);
+  color: var(--ink);
 }
