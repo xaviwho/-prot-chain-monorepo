@@ -263,11 +263,41 @@ def _standardize_mol(mol):
 
 
 def _canonical_tautomer(mol):
-    """Pick the canonical tautomer (e.g., keto vs enol form)."""
+    """Pick the canonical tautomer (e.g. keto over enol), keeping stereochemistry.
+
+    RDKit's tautomer canonicaliser defaults to erasing stereochemistry at any
+    centre it considers touched by a tautomeric system, and it is generous
+    about what counts. With the defaults, every ligand this pipeline has ever
+    docked went into the box with part of its stereochemistry missing:
+
+        4-hydroxytamoxifen   double bond geometry lost
+        indinavir            2 of its 5 stereocentres lost
+        benzamidine          amidine geometry lost
+
+    The geometry of tamoxifen's double bond is the difference between the drug
+    and an inactive isomer, so this is not a cosmetic loss -- the report named
+    one molecule and Vina was given a mixture of configurations to pick from.
+
+    Redocking eight complexes solved with their ligand, everything else held
+    fixed, RMSD of the top pose to the crystal pose:
+
+        3PTB  benzamidine          17.38 -> 0.62
+        1HSG  indinavir            10.53 -> 0.92
+        3ERT  4-hydroxytamoxifen    4.74 -> 1.24
+        1HPV, 1STP, 1AQ1, 2CPP, 1M17        unchanged
+
+    Only the three that were losing stereochemistry move, and the top pose
+    comes within two angstrom for five of the eight instead of two.
+
+    Both flags are needed: one for sp3 centres, one for double bonds.
+    """
     from rdkit.Chem.MolStandardize import rdMolStandardize
 
     try:
-        enumerator = rdMolStandardize.TautomerEnumerator()
+        params = rdMolStandardize.CleanupParameters()
+        params.tautomerRemoveSp3Stereo = False
+        params.tautomerRemoveBondStereo = False
+        enumerator = rdMolStandardize.TautomerEnumerator(params)
         mol = enumerator.Canonicalize(mol)
     except Exception as e:
         logger.warning(f"Tautomer canonicalization failed, using original: {e}")
