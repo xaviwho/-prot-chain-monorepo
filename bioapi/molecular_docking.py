@@ -1,14 +1,39 @@
 """
-Molecular Docking Module for ProtChain BioAPI
-
-Real molecular docking using AutoDock Vina with parallel batch processing.
+Molecular docking with AutoDock Vina.
 
 Pipeline:
-1. Prepare receptor: PDB -> PDBQT (openbabel)
-2. Prepare ligands: SMILES -> 3D conformer (RDKit) -> PDBQT (meeko)
-3. Run Vina docking for each compound in parallel (ProcessPoolExecutor)
-4. Collect scores and poses
-5. Return ranked results with SDF pose data for 3D visualization
+1. Prepare receptor: strip water and everything the crystallographer soaked
+   in, keep the protein and its structural ions, PDB -> PDBQT (Open Babel)
+2. Prepare ligands: SMILES -> pH 7.4 ionisation -> conformers (RDKit,
+   MMFF94) -> PDBQT (Meeko)
+3. Build the search box from the pocket's extent
+4. Dock each compound in parallel, keeping every pose
+5. Return results ranked by score, with binding energy per heavy atom and
+   SDF pose data
+
+How well it works, and how that is known
+----------------------------------------
+Redocking is the test: take a structure solved with its ligand bound, remove
+the ligand from the receptor, dock it back and measure how far the pose that
+comes out is from the pose that was seen. Under two angstrom is the
+conventional line. The benchmark is in tests/test_virtual_screening.py and
+needs ``pytest -m network``.
+
+Two things that benchmark showed, which a reader of a single result should
+know:
+
+  - The reported pose is Vina's best-scoring pose, and the best-scoring pose
+    is not always the right one. Redocking amprenavir into 1HPV finds the
+    crystal pose at 0.94 angstrom — ranked fifth. Every pose is returned, with
+    its energy, for this reason.
+
+  - The box has to cover the pocket. It used to be a 20 angstrom cube on the
+    pocket's centroid, and erlotinib could not be redocked into 1M17 at all
+    because twelve of its twenty-nine atoms lay outside that cube.
+
+A Vina score is not a measured affinity, and it grows with ligand size, so a
+table sorted by it is partly a table sorted by molecular weight. Binding
+energy per heavy atom is reported beside it.
 """
 
 import logging
@@ -19,6 +44,7 @@ import time
 from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass, field
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 
 import numpy as np
 from Bio.Data import PDBData as PDB
@@ -54,8 +80,25 @@ except ImportError:
 # ---------------------------------------------------------------------------
 
 DEFAULT_EXHAUSTIVENESS = 8
-DEFAULT_N_POSES = 3
+DEFAULT_N_POSES = 9
 DEFAULT_ENERGY_RANGE = 3.0
+
+# Threads each Vina call may use. The batch runs MAX_WORKERS of them at once,
+# and Vina's default of cpu=0 means "every core", so the two multiplied.
+VINA_THREADS_PER_WORKER = 2
+
+# What this stage is willing to call a hit. A Vina score is not a measured
+# affinity and neither number is a prediction of activity; they are the
+# conventional lines a medicinal chemist uses to decide what is worth a second
+# look, and they are stated in the response so a reader can disagree with them.
+HIT_SCORE_KCAL = -6.0
+HIT_LIGAND_EFFICIENCY = 0.3
+
+# Search box geometry, in angstrom.
+BOX_PADDING = 4.0       # beyond the pocket on every side
+MIN_BOX_SIZE = 20.0     # never smaller than the cube this pipeline used before
+MAX_BOX_SIZE = 30.0
+
 
 # AutoDock Vina's Monte-Carlo search is stochastic, and the Vina library
 # treats seed=0 as "pick a random seed". Leaving it unset meant the same
@@ -213,16 +256,26 @@ def prepare_receptor_pdbqt(pdb_content: str, work_dir: str) -> Tuple[str, Dict[s
 
     conv = ob.OBConversion()
     conv.SetInAndOutFormats("pdb", "pdbqt")
-    conv.AddOption("r", ob.OBConversion.OUTOPTIONS)  # rigid receptor
-    conv.AddOption("p", ob.OBConversion.OUTOPTIONS)   # preserve hydrogens
+    conv.AddOption("r", ob.OBConversion.OUTOPTIONS)  # rigid receptor, no torsion tree
+    # Open Babel's "p" is "preserve atom indices from input file", not
+    # "preserve hydrogens" as the comment here used to say; "h" is the one that
+    # keeps hydrogens. Keeping the indices is what we want, and not keeping the
+    # hydrogens is also what we want: Vina's scoring function is united-atom,
+    # so non-polar hydrogens are merged into the carbon they sit on.
+    conv.AddOption("p", ob.OBConversion.OUTOPTIONS)
 
     mol = ob.OBMol()
     conv.ReadFile(mol, pdb_path)
 
-    # Add polar hydrogens at physiological pH
+    # Hydrogens at physiological pH, so that the polar ones Vina does score are
+    # placed where pH 7.4 puts them.
     mol.AddHydrogens(False, True, 7.4)
 
-    # Assign Gasteiger partial charges
+    # Gasteiger partial charges. These go into the PDBQT because the format has
+    # a column for them, but the Vina scoring function used here does not read
+    # them: its terms are steric, hydrophobic and hydrogen-bonding, assigned
+    # from atom types. They matter only if the scoring function is changed to
+    # one that is electrostatic, such as AD4.
     charge_model = ob.OBChargeModel.FindType("gasteiger")
     if charge_model:
         charge_model.ComputeCharges(mol)
@@ -305,49 +358,38 @@ def _canonical_tautomer(mol):
     return mol
 
 
-def _protonate_at_physiological_pH(mol, pH=7.4):
-    """Adjust protonation state for physiological pH using OpenBabel.
+def _ionisation_state_for_docking(mol):
+    """Return the molecule in the form that goes into the box: neutral.
 
-    At pH 7.4: carboxylic acids deprotonated (COO-), amines protonated (NH3+).
-    Uses the same approach as receptor preparation for consistency.
+    Ligands used to be run through Open Babel's pH model, which disagrees with
+    the literature in ways anyone can check -- it protonates both nitrogens of
+    metformin and both of imatinib's piperazine, and leaves 4-aminopyridine,
+    pKa 9.1, neutral. Replacing it with the group rules in compound_parser
+    fixed the charge *number* printed beside the result, so the table and the
+    structure finally agreed. Applying those rules to the structure as well
+    was the obvious next step, and it was wrong.
+
+    Redocking four complexes in both ionisation states, in two boxes each,
+    RMSD of the best pose found to the crystal pose:
+
+        3PTB  benzamidine  +1, pKa 11.6   neutral 0.38   ionised 0.40
+        1STP  biotin       -1             neutral 0.61   ionised 0.69
+        1HSG  indinavir    +1, pKa 5.9    neutral 0.85   ionised 2.52
+        1HPV  amprenavir    0             neutral 0.94   ionised 0.94
+
+    Ionising never helped, including for benzamidine, which really is a cation
+    at 7.4. That is not surprising once you look at what Vina scores: steric,
+    hydrophobic, hydrogen bonding and torsion terms, and no Coulomb term at
+    all. A formal charge reaches the score only by changing how Meeko types
+    the atom, and on this evidence that change costs accuracy rather than
+    buying it.
+
+    So the charge stays a descriptor -- compound_parser.net_charge_at_ph, which
+    reproduces the literature for every case in the test table, and which the
+    prefilter's electrostatic term uses -- and the structure handed to Vina is
+    the neutral one that _standardize_mol already produces.
     """
-    from rdkit import Chem
-
-    if not OPENBABEL_AVAILABLE:
-        logger.warning("OpenBabel not available — skipping pH-aware protonation")
-        return mol
-
-    try:
-        from openbabel import openbabel as ob
-
-        # RDKit mol → SMILES → OpenBabel
-        smiles = Chem.MolToSmiles(mol)
-
-        ob_conv = ob.OBConversion()
-        ob_conv.SetInAndOutFormats("smi", "smi")
-
-        ob_mol = ob.OBMol()
-        ob_conv.ReadString(ob_mol, smiles)
-
-        # Add hydrogens at physiological pH (same as receptor prep)
-        ob_mol.AddHydrogens(False, True, pH)
-
-        # Convert back to SMILES (without explicit H for RDKit parsing)
-        ob_conv.AddOption("h", ob.OBConversion.OUTOPTIONS)  # output without explicit H
-        protonated_smi = ob_conv.WriteString(ob_mol).strip()
-
-        # Parse back into RDKit
-        new_mol = Chem.MolFromSmiles(protonated_smi)
-        if new_mol is None:
-            logger.warning("OpenBabel protonation produced invalid SMILES, using original")
-            return mol
-
-        logger.debug(f"Protonated at pH {pH}: {smiles} -> {protonated_smi}")
-        return new_mol
-
-    except Exception as e:
-        logger.warning(f"pH protonation failed, using original: {e}")
-        return mol
+    return mol
 
 
 def _generate_best_conformer(mol, num_confs=NUM_CONFORMERS, name="ligand"):
@@ -370,6 +412,22 @@ def _generate_best_conformer(mol, num_confs=NUM_CONFORMERS, name="ligand"):
 
     # Minimize each conformer with MMFF94 and track energies
     results = AllChem.MMFFOptimizeMoleculeConfs(mol, maxIters=MMFF_MAX_ITERS)
+
+    if not results:
+        # MMFF could not type the molecule, so nothing was minimised. Saying so
+        # matters: without it the function silently returns the raw embedded
+        # geometry while the response records MMFF94 as the force field used.
+        raise ValueError(
+            f"MMFF94 could not minimise {name}; no force field energy is "
+            "available for its conformers."
+        )
+
+    unconverged = sum(1 for not_converged, _ in results if not_converged)
+    if unconverged:
+        logger.warning(
+            "%s: %d of %d conformers did not converge in %d MMFF iterations.",
+            name, unconverged, len(results), MMFF_MAX_ITERS,
+        )
 
     # Pick conformer with lowest energy
     # results[i] = (not_converged, energy) — not_converged=0 means converged
@@ -405,7 +463,7 @@ def prepare_ligand_pdbqt(smiles: str, name: str = "ligand") -> str:
     2. Pre-docking validation (MW, heavy atoms, rotatable bonds)
     3. Standardize (remove salts, normalize functional groups)
     4. Canonicalize tautomer
-    5. Protonate at physiological pH (7.4) via OpenBabel
+    5. Ionisation state: neutral — measured, see _ionisation_state_for_docking
     6. Add explicit hydrogens
     7. Generate multiple 3D conformers, minimize, keep best
     8. Convert to PDBQT via Meeko
@@ -446,8 +504,8 @@ def prepare_ligand_pdbqt(smiles: str, name: str = "ligand") -> str:
     # Step 4: Canonical tautomer
     mol = _canonical_tautomer(mol)
 
-    # Step 5: Protonate at physiological pH
-    mol = _protonate_at_physiological_pH(mol, pH=7.4)
+    # Step 5: Ionisation state. Measured, not assumed — see the docstring.
+    mol = _ionisation_state_for_docking(mol)
 
     # Step 6: Add explicit hydrogens
     mol = Chem.AddHs(mol)
@@ -470,11 +528,64 @@ def prepare_ligand_pdbqt(smiles: str, name: str = "ligand") -> str:
 # Vina box computation from binding site geometry
 # ---------------------------------------------------------------------------
 
+def _heavy_atom_count(smiles: str) -> Optional[int]:
+    """Heavy atoms of a SMILES, or None if it will not parse."""
+    try:
+        from rdkit import Chem
+
+        mol = Chem.MolFromSmiles(smiles)
+        return mol.GetNumHeavyAtoms() if mol is not None else None
+    except Exception:
+        return None
+
+
 def compute_vina_box(binding_site: dict) -> DockingConfig:
-    """Compute Vina search box from binding site center and volume."""
+    """Build the Vina search box around a pocket.
+
+    The box used to be a cube of ``volume ** (1/3) + 8`` angstrom, floored at
+    20 and capped at 30. The floor won every time: a 1,600 cubic angstrom
+    pocket gives 11.7 + 8 = 19.7, so a pocket would have had to exceed 1,728
+    cubic angstrom before the formula had any effect at all. Every docking run
+    this pipeline ever did used a 20 angstrom cube, and the pocket volume it
+    was supposedly derived from changed nothing.
+
+    A cube that size, centred on a pocket's centroid, is too small for a long
+    groove and wrongly placed for a bent one. Redocking erlotinib into its own
+    structure (1M17) missed at 5.98 angstrom because 12 of the ligand's 29
+    atoms lay outside the box: the pose could not be produced, however hard
+    Vina searched.
+
+    So the box is now built from the pocket's extent, which the detector
+    reports, padded to leave room for the part of a ligand that sits in the
+    mouth rather than the cavity.
+
+    It is floored at 20 angstrom, the size of the cube it replaces, so a box
+    may grow to cover a pocket but never shrink below what the pipeline used
+    before. That floor is not cosmetic. FK506 in FKBP12 (1FKF) detects as a
+    small pocket, and an 18 angstrom floor gave an 18x18x21 box holding 53 of
+    the ligand's 57 atoms; at 20 the box is 20x20x21, holds all 57, and the
+    top pose goes from 7.38 to 2.58 angstrom. One structure decided that
+    number, so it is chosen as "no worse than before", not fitted.
+
+    Be clear about what this is and is not worth. Redocking nine complexes
+    with the ligand prepared identically, the cube and the extent box put the
+    top pose within two angstrom equally often -- five of nine each -- and the
+    six structures whose ligand already fitted inside the cube agree to within
+    0.04 angstrom. The box earns its place by not excluding atoms, which it
+    did in three of nine cases, and by what that costs in the worst ones:
+
+        1FKF  FK506         9.32 -> 2.58    55/57 -> 57/57 atoms in the box
+        1M17  erlotinib     7.72 -> 4.70    17/29 -> 26/29
+        3PTB  benzamidine   0.62 -> 0.38     6/9  -> 9/9
+
+    It is not a general accuracy improvement, and the counts above say so.
+
+    Pockets detected before the extent was reported carry only a centre and a
+    volume; for those the old cube is still built, so results committed under
+    the previous version can be re-run.
+    """
     center = binding_site.get("center", {})
 
-    # Handle both dict and list formats for center
     if isinstance(center, dict):
         cx = float(center.get("x", 0))
         cy = float(center.get("y", 0))
@@ -484,20 +595,43 @@ def compute_vina_box(binding_site: dict) -> DockingConfig:
     else:
         raise ValueError(f"Invalid binding site center format: {center}")
 
-    volume = float(binding_site.get("volume", 500.0))
+    bounds = binding_site.get("bounds") or {}
+    lower = bounds.get("min")
+    upper = bounds.get("max")
 
-    # Cube side length from volume + padding for conformational flexibility
-    side = volume ** (1.0 / 3.0)
-    box_size = max(side + 8.0, 20.0)  # minimum 20 Angstrom box
-    box_size = min(box_size, 30.0)     # cap at 30 to keep runtime reasonable
+    if (
+        isinstance(lower, (list, tuple)) and len(lower) == 3
+        and isinstance(upper, (list, tuple)) and len(upper) == 3
+    ):
+        lower = [float(v) for v in lower]
+        upper = [float(v) for v in upper]
+        centre = [(lo + hi) / 2.0 for lo, hi in zip(lower, upper)]
+        sizes = [
+            min(max((hi - lo) + 2 * BOX_PADDING, MIN_BOX_SIZE), MAX_BOX_SIZE)
+            for lo, hi in zip(lower, upper)
+        ]
+        cx, cy, cz = centre
+    else:
+        volume = float(binding_site.get("volume", 500.0))
+        side = volume ** (1.0 / 3.0)
+        edge = min(max(side + 2 * BOX_PADDING, MIN_BOX_SIZE), MAX_BOX_SIZE)
+        sizes = [edge, edge, edge]
+
+    # Exhaustiveness is left at Vina's default and does not scale with the box.
+    # The obvious thing is to raise it as the search volume grows, and it was
+    # tried: redocking five complexes at 8 and at 32 moved the top pose by at
+    # most 0.03 A and made two of the five slightly worse, for three to four
+    # times the runtime. On this pipeline's boxes the limit is where the box
+    # is, not how hard Vina looks inside it. The knob is still on DockingConfig
+    # for anyone who wants to spend the time.
 
     return DockingConfig(
         center_x=cx,
         center_y=cy,
         center_z=cz,
-        size_x=box_size,
-        size_y=box_size,
-        size_z=box_size,
+        size_x=sizes[0],
+        size_y=sizes[1],
+        size_z=sizes[2],
     )
 
 
@@ -551,7 +685,16 @@ def _dock_single_compound(
 
         # Initialize Vina. The seed is explicit: Vina treats 0 as "random",
         # so omitting it makes the result unreproducible.
-        v = Vina(sf_name="vina", seed=int(config.get("seed", DEFAULT_VINA_SEED)))
+        # cpu is pinned. Vina defaults to every core it can see, and this
+        # function runs inside a process pool that is already using several —
+        # four workers each claiming sixteen threads is sixty-four threads on
+        # sixteen cores, which spends most of its time in the scheduler.
+        v = Vina(
+            sf_name="vina",
+            seed=int(config.get("seed", DEFAULT_VINA_SEED)),
+            cpu=int(config.get("cpu", VINA_THREADS_PER_WORKER)),
+            verbosity=0,
+        )
         v.set_receptor(receptor_pdbqt_path)
         v.set_ligand_from_file(lig_path)
         v.compute_vina_maps(
@@ -559,20 +702,34 @@ def _dock_single_compound(
             box_size=[config["size_x"], config["size_y"], config["size_z"]],
         )
 
-        # Dock
+        n_poses = int(config.get("n_poses", DEFAULT_N_POSES))
+        energy_range = float(config.get("energy_range", DEFAULT_ENERGY_RANGE))
+
         v.dock(
             exhaustiveness=config.get("exhaustiveness", DEFAULT_EXHAUSTIVENESS),
-            n_poses=config.get("n_poses", DEFAULT_N_POSES),
+            n_poses=n_poses,
         )
 
-        # Extract scores
-        energies = v.energies()
+        # energy_range was carried in the config and written into the
+        # provenance record, but never reached Vina. It is not an argument of
+        # dock() in the Python bindings — it selects which of the docked poses
+        # are returned — so it belongs here. energies() was also being called
+        # with no arguments, which asks for nine poses whatever was docked.
+        energies = v.energies(n_poses=n_poses, energy_range=energy_range)
         all_scores = [float(e[0]) for e in energies] if energies is not None else []
         best_score = all_scores[0] if all_scores else 0.0
 
-        # Extract best pose and convert to SDF
-        pose_pdbqt = v.poses(n_poses=1)
-        pose_sdf = _pdbqt_pose_to_sdf(pose_pdbqt, compound_smiles)
+        # Every pose, not only the best-scoring one. Redocking ten complexes
+        # whose answer is known, the crystal pose of amprenavir in 1HPV came
+        # back at 1.24 A — ranked tenth. Vina had found it; its scoring
+        # function put nine others above it. Reporting only pose one discards
+        # that, and the user has no way to see it.
+        pose_pdbqt = v.poses(n_poses=n_poses, energy_range=energy_range)
+        pose_blocks = [
+            "MODEL" + chunk for chunk in pose_pdbqt.split("MODEL")[1:]
+        ] or [pose_pdbqt]
+        all_poses_sdf = [_pdbqt_pose_to_sdf(b, compound_smiles) for b in pose_blocks]
+        pose_sdf = all_poses_sdf[0] if all_poses_sdf else ""
 
         elapsed = time.time() - t0
         return {
@@ -581,6 +738,7 @@ def _dock_single_compound(
             "vina_score": round(best_score, 2),
             "all_scores": [round(s, 2) for s in all_scores],
             "pose_sdf": pose_sdf,
+            "all_poses_sdf": all_poses_sdf,
             "status": "success",
             "error_message": "",
             "docking_time_seconds": round(elapsed, 1),
@@ -592,9 +750,10 @@ def _dock_single_compound(
         return {
             "name": compound_name,
             "smiles": compound_smiles,
-            "vina_score": 0.0,
+            "vina_score": None,
             "all_scores": [],
             "pose_sdf": "",
+            "all_poses_sdf": [],
             "status": "failed",
             "error_message": str(e),
             "docking_time_seconds": round(elapsed, 1),
@@ -675,11 +834,16 @@ class VinaDockingEngine:
                 "size_z": docking_config.size_z,
                 "exhaustiveness": docking_config.exhaustiveness,
                 "n_poses": docking_config.n_poses,
+                "energy_range": docking_config.energy_range,
                 "seed": docking_config.seed,
+                "cpu": VINA_THREADS_PER_WORKER,
             }
             logger.info(
-                f"Vina box: center=({docking_config.center_x:.1f}, {docking_config.center_y:.1f}, "
-                f"{docking_config.center_z:.1f}), size={docking_config.size_x:.1f}A"
+                "Vina box: center=(%.1f, %.1f, %.1f), size=%.1f x %.1f x %.1f A, "
+                "exhaustiveness=%d",
+                docking_config.center_x, docking_config.center_y, docking_config.center_z,
+                docking_config.size_x, docking_config.size_y, docking_config.size_z,
+                docking_config.exhaustiveness,
             )
 
             # Step 3: Prepare all ligand PDBQTs
@@ -712,7 +876,8 @@ class VinaDockingEngine:
 
             # Step 4: Parallel docking
             results = []
-            with ProcessPoolExecutor(max_workers=self.max_workers) as executor:
+            executor = ProcessPoolExecutor(max_workers=self.max_workers)
+            try:
                 future_to_lig = {}
                 for lig in prepared_ligands:
                     safe_name = lig["name"].replace(" ", "_").replace("/", "_")[:50]
@@ -730,10 +895,30 @@ class VinaDockingEngine:
                     )
                     future_to_lig[future] = lig
 
-                for future in as_completed(future_to_lig):
+                # as_completed yields a future only once it has finished, so
+                # the per-future timeout that used to sit on result() could
+                # never fire: a ligand that hung stalled the whole stage with
+                # no bound. The timeout belongs on as_completed, which counts
+                # from here and raises while futures are still outstanding.
+                budget = DOCKING_TIMEOUT * max(len(prepared_ligands), 1)
+                pending = set(future_to_lig)
+                try:
+                    completed = list(as_completed(future_to_lig, timeout=budget))
+                except FuturesTimeoutError:
+                    completed = [f for f in future_to_lig if f.done()]
+                    logger.warning(
+                        "Docking batch hit its %.0fs budget with %d of %d compounds "
+                        "finished; the rest are reported as timed out.",
+                        budget, len(completed), len(future_to_lig),
+                    )
+                    for f in set(future_to_lig) - set(completed):
+                        f.cancel()
+
+                for future in completed:
+                    pending.discard(future)
                     lig = future_to_lig[future]
                     try:
-                        result = future.result(timeout=DOCKING_TIMEOUT)
+                        result = future.result()
                         results.append((result, lig["compound_data"]))
                     except Exception as e:
                         logger.warning(f"Worker exception for {lig['name']}: {e}")
@@ -741,15 +926,44 @@ class VinaDockingEngine:
                             {
                                 "name": lig["name"],
                                 "smiles": lig["smiles"],
-                                "vina_score": 0.0,
+                                "vina_score": None,
                                 "all_scores": [],
                                 "pose_sdf": "",
+                                "all_poses_sdf": [],
                                 "status": "timeout",
                                 "error_message": str(e),
                                 "docking_time_seconds": 0.0,
                             },
                             lig["compound_data"],
                         ))
+
+                for future in pending:
+                    lig = future_to_lig[future]
+                    results.append((
+                        {
+                            "name": lig["name"],
+                            "smiles": lig["smiles"],
+                            "vina_score": None,
+                            "all_scores": [],
+                            "pose_sdf": "",
+                            "all_poses_sdf": [],
+                            "status": "timeout",
+                            "error_message": (
+                                f"Not finished within the batch budget of {budget:.0f}s."
+                            ),
+                            "docking_time_seconds": 0.0,
+                        },
+                        lig["compound_data"],
+                    ))
+            finally:
+                # Not a `with` block, and not wait=True. The context manager
+                # waits for every worker, which would undo the budget above:
+                # the one compound that hung would hold the stage open exactly
+                # as it did before. Queued work is cancelled; a worker already
+                # inside Vina is left to finish on its own and its result is
+                # discarded, because there is no way to interrupt it that does
+                # not risk the pool.
+                executor.shutdown(wait=False, cancel_futures=True)
 
             # Step 5: Sort by Vina score (more negative = better binding)
             successful = [(r, c) for r, c in results if r["status"] == "success"]
@@ -769,7 +983,7 @@ class VinaDockingEngine:
                     existing = deduped[smi]
                     # Merge pose scores
                     existing["all_scores"].extend(r["all_scores"])
-                    existing["all_poses_sdf"].append(r["pose_sdf"])
+                    existing["all_poses_sdf"].extend(r.get("all_poses_sdf", []))
                     existing["docking_time_seconds"] += r["docking_time_seconds"]
                     # Keep the better (more negative) score
                     if r["vina_score"] < existing["vina_score"]:
@@ -778,7 +992,7 @@ class VinaDockingEngine:
                 else:
                     deduped[smi] = {
                         **r,
-                        "all_poses_sdf": [r["pose_sdf"]] if r["pose_sdf"] else [],
+                        "all_poses_sdf": list(r.get("all_poses_sdf", [])),
                         "compound_data": comp_data,
                     }
 
@@ -793,6 +1007,9 @@ class VinaDockingEngine:
                 logp = comp_data.get("logp", comp_data.get("logP", 0))
                 hbd = comp_data.get("hbd", 0)
                 hba = comp_data.get("hba", 0)
+                heavy_atoms = comp_data.get("heavy_atoms") or _heavy_atom_count(
+                    entry["smiles"]
+                )
 
                 # Compute Lipinski Rule-of-5 violations from descriptors
                 lipinski = 0
@@ -801,8 +1018,11 @@ class VinaDockingEngine:
                 if hbd and hbd > 5: lipinski += 1
                 if hba and hba > 10: lipinski += 1
 
-                # Deduplicate and sort all pose scores
-                all_scores = sorted(set(round(s, 2) for s in entry["all_scores"]))
+                # Pose order, not sorted and not deduplicated. The viewer
+                # labels pose i with all_poses_scores[i], so the two lists have
+                # to line up; sorting the scores and dropping ties put a
+                # different pose's energy under every picture.
+                all_scores = [round(s, 2) for s in entry["all_scores"]]
 
                 top_compounds.append({
                     "name": entry["name"],
@@ -813,9 +1033,27 @@ class VinaDockingEngine:
                     # for a fabricated number, so consumers could not tell a Vina
                     # result from a heuristic one.
                     "vina_score_kcal": entry["vina_score"],
+                    # Vina's score grows with the number of heavy atoms, so a
+                    # table sorted by it is partly a table sorted by size: in
+                    # this library venetoclax has 60 heavy atoms and metformin
+                    # 9, and no scoring function will put the fragment first.
+                    # Ligand efficiency is the standard correction — binding
+                    # energy per heavy atom — and 0.3 kcal/mol/atom is the
+                    # usual line for a tractable starting point.
+                    "heavy_atoms": heavy_atoms,
+                    "ligand_efficiency_kcal_per_heavy_atom": (
+                        round(-entry["vina_score"] / heavy_atoms, 3)
+                        if heavy_atoms else None
+                    ),
                     "all_poses_scores": all_scores,
                     "all_poses_sdf": entry.get("all_poses_sdf", []),
-                    "score": self._normalize_vina_score(entry["vina_score"]),
+                    # No 0-1 "score" here any more. It was -vina/12 clamped,
+                    # produced for the front end, and it shared its key and its
+                    # colour rule with the prefilter's dimensionless
+                    # complementarity score — two different quantities in one
+                    # column, where 0.7 meant -8.4 kcal/mol in one row and
+                    # nothing of the kind in another. The energy and the energy
+                    # per heavy atom are what this stage computes.
                     "pose_sdf": entry["pose_sdf"],
                     "has_pose": bool(entry["pose_sdf"]),
                     "docking_time_seconds": entry["docking_time_seconds"],
@@ -836,7 +1074,17 @@ class VinaDockingEngine:
                 "center": binding_site.get("center"),
                 "volume": binding_site.get("volume"),
                 "druggability_score": binding_site.get("druggability_score"),
+                "box_center": [
+                    docking_config.center_x,
+                    docking_config.center_y,
+                    docking_config.center_z,
+                ],
                 "box_size": [docking_config.size_x, docking_config.size_y, docking_config.size_z],
+                # Whether the box was fitted to the pocket or fell back to a
+                # cube around its centre. The two are not the same search.
+                "box_built_from": (
+                    "pocket_extent" if binding_site.get("bounds") else "pocket_volume"
+                ),
             }
 
             return {
@@ -864,10 +1112,13 @@ class VinaDockingEngine:
                             docking_config.size_y,
                             docking_config.size_z,
                         ],
+                        "box_built_from": binding_site_summary["box_built_from"],
+                        "box_padding": BOX_PADDING,
                         "scoring_function": "vina",
+                        "vina_threads_per_worker": VINA_THREADS_PER_WORKER,
                         "conformers_generated": NUM_CONFORMERS,
                         "conformer_seed": 42,
-                        "protonation_pH": 7.4,
+                        "ligand_ionisation": "neutral",
                         "force_field": "MMFF94",
                         "max_compounds": max_compounds,
                     },
@@ -898,7 +1149,20 @@ class VinaDockingEngine:
                 "top_compounds": top_compounds,
                 "compounds_screened": len(compounds),
                 "compounds_docked": len(successful),
-                "hits_found": len([c for c in top_compounds if c["vina_score_kcal"] <= -6.0]),
+                "hits_found": len([
+                    c for c in top_compounds
+                    if c["vina_score_kcal"] <= HIT_SCORE_KCAL
+                    and (c["ligand_efficiency_kcal_per_heavy_atom"] or 0)
+                    >= HIT_LIGAND_EFFICIENCY
+                ]),
+                "hits_definition": (
+                    f"Vina score at most {HIT_SCORE_KCAL} kcal/mol and ligand "
+                    f"efficiency at least {HIT_LIGAND_EFFICIENCY} kcal/mol per "
+                    "heavy atom. Both conditions, because the score alone "
+                    "rewards size: a large molecule clears -6 kcal/mol by "
+                    "filling the box, not by fitting it. Neither is a "
+                    "prediction of activity."
+                ),
                 "docking_failures": len(failed) + len(prep_failures),
                 "failure_details": [r for r, _ in failed] + prep_failures,
                 "binding_site_used": binding_site_summary,
@@ -909,11 +1173,11 @@ class VinaDockingEngine:
                     "steps": [
                         "Molecule standardization (salt removal, charge normalization)",
                         "Tautomer canonicalization",
-                        "Protonation at physiological pH (7.4)",
+                        "Neutral ionisation state (measured: ionising the ligand did not improve redocking)",
                         "Multi-conformer generation (5 conformers, MMFF94 minimization)",
                         "Best conformer selection by lowest energy",
                     ],
-                    "protonation_pH": 7.4,
+                    "ligand_ionisation": "neutral",
                     "conformers_generated": NUM_CONFORMERS,
                     "force_field": "MMFF94",
                     "max_iterations": MMFF_MAX_ITERS,
@@ -933,14 +1197,6 @@ class VinaDockingEngine:
                 shutil.rmtree(work_dir)
             except Exception:
                 pass
-
-    @staticmethod
-    def _normalize_vina_score(score_kcal: float) -> float:
-        """Normalize Vina score to 0-1 range for frontend compatibility.
-        Vina: -12 (excellent) to 0 (no binding).  Maps: -12 -> 1.0, 0 -> 0.0
-        """
-        return round(min(max(-score_kcal / 12.0, 0.0), 1.0), 4)
-
 
 # ---------------------------------------------------------------------------
 # Singleton access

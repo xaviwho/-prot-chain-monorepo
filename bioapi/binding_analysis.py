@@ -311,6 +311,8 @@ class RealBindingSiteDetection:
 
             points = grid[selection]
             center = points.mean(axis=0)
+            lower = points.min(axis=0)
+            upper = points.max(axis=0)
 
             # Mean burial over the pocket, 0 to 1. Reported as the pocket's
             # own property rather than re-derived from twelve rays cast from
@@ -331,6 +333,21 @@ class RealBindingSiteDetection:
                     "z": float(center[2]),
                 },
                 "volume": round(volume, 1),
+                # The extent of the pocket, not just where its middle is. A
+                # docking box built from a centre and a nominal size can cut a
+                # groove in half; one built from these cannot. See
+                # molecular_docking.compute_vina_box, which is what this is
+                # for.
+                #
+                # Centring the box on the pocket's most buried point was the
+                # other candidate and it was much worse: on trypsin and on
+                # CDK2 it put the box 19 angstrom from the ligand, because the
+                # deepest point of a large pocket need not be in the part a
+                # ligand occupies.
+                "bounds": {
+                    "min": [float(v) for v in lower],
+                    "max": [float(v) for v in upper],
+                },
                 "druggability_score": round(druggability, 3),
                 "hydrophobicity": round(hydrophobicity, 3),
                 "nearby_residues": nearby_residues,
