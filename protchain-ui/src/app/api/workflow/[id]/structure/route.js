@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'crypto';
 import { commitStageToBlockchain } from '../../../../../utils/blockchainCommit';
+import { getWorkflowPath } from '../../../../../utils/pathUtils';
 
 // The bioapi service URL, should be in an env var but hardcoded for now
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8082';
@@ -88,26 +90,82 @@ export async function POST(request, { params }) {
 
     const data = isJson ? await backendResponse.json() : await backendResponse.text();
 
-    // Save PDB info to uploads directory so binding site analysis can find it
+    /*
+      Store the structure every later stage reads.
+
+      This used to swallow its own failures. If the download fell over, the
+      stage still reported success and still committed to the ledger, while
+      `input.pdb` was absent or — worse, on a recycled workflow directory —
+      left over from a different entry. Binding sites and docking would then
+      run against a structure nobody chose.
+
+      The file is now part of the stage succeeding. The hash of what was
+      stored goes into the response, so the record names the exact bytes the
+      later stages will read.
+    */
     if (isJson && body.pdb_id) {
-      try {
-        const rootDir = path.resolve(process.cwd(), '..');
-        const uploadsDir = path.join(rootDir, 'uploads', workflowId);
-        if (!fs.existsSync(uploadsDir)) {
-          fs.mkdirSync(uploadsDir, { recursive: true });
-        }
-        fs.writeFileSync(
-          path.join(uploadsDir, 'pdb-info.json'),
-          JSON.stringify({ pdb_id: body.pdb_id, timestamp: new Date().toISOString() })
+      if (!/^[0-9][A-Za-z0-9]{3}$/.test(body.pdb_id)) {
+        return NextResponse.json(
+          {
+            error: `Invalid PDB ID "${body.pdb_id}". A PDB entry ID is four characters: a digit followed by three letters or digits.`,
+          },
+          { status: 400 }
         );
-        // Also fetch and save the PDB file for downstream use
-        const pdbResponse = await fetch(`https://files.rcsb.org/download/${body.pdb_id}.pdb`);
-        if (pdbResponse.ok) {
-          const pdbContent = await pdbResponse.text();
-          fs.writeFileSync(path.join(uploadsDir, 'input.pdb'), pdbContent);
+      }
+
+      const uploadsDir = getWorkflowPath(workflowId);
+      if (!fs.existsSync(uploadsDir)) {
+        fs.mkdirSync(uploadsDir, { recursive: true });
+      }
+
+      const pdbId = body.pdb_id.toUpperCase();
+      let pdbContent;
+      try {
+        const pdbResponse = await fetch(`https://files.rcsb.org/download/${pdbId}.pdb`);
+        if (!pdbResponse.ok) {
+          throw new Error(`RCSB returned ${pdbResponse.status}`);
         }
-      } catch (saveError) {
-        // Non-critical — don't fail the request
+        pdbContent = await pdbResponse.text();
+      } catch (fetchError) {
+        return NextResponse.json(
+          {
+            error:
+              `The structure was analysed, but ${pdbId} could not be stored for the ` +
+              `later stages (${fetchError.message}). The stage has not been recorded, ` +
+              'because binding site analysis and docking would have had no structure to read.',
+          },
+          { status: 502 }
+        );
+      }
+
+      if (!/^(ATOM|HETATM)/m.test(pdbContent)) {
+        return NextResponse.json(
+          { error: `The file RCSB returned for ${pdbId} contains no atom records.` },
+          { status: 502 }
+        );
+      }
+
+      fs.writeFileSync(path.join(uploadsDir, 'input.pdb'), pdbContent);
+
+      const structureSha256 = createHash('sha256').update(pdbContent, 'utf8').digest('hex');
+
+      fs.writeFileSync(
+        path.join(uploadsDir, 'pdb-info.json'),
+        JSON.stringify({
+          pdb_id: pdbId,
+          structure_sha256: structureSha256,
+          retrieved_at: new Date().toISOString(),
+          source: `https://files.rcsb.org/download/${pdbId}.pdb`,
+        })
+      );
+
+      if (typeof data === 'object' && data !== null) {
+        data.stored_structure = {
+          pdb_id: pdbId,
+          sha256: structureSha256,
+          bytes: Buffer.byteLength(pdbContent, 'utf8'),
+          source: `https://files.rcsb.org/download/${pdbId}.pdb`,
+        };
       }
     }
 

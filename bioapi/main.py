@@ -71,10 +71,21 @@ async def process_structure(workflow_id: str, request: StructureRequest):
     try:
         logger.info(f"Processing structure for workflow {workflow_id} with PDB ID: {request.pdb_id}")
 
-        results = structure_prep.prepare_structure(request.pdb_id, request.structure_data)
+        try:
+            results = structure_prep.prepare_structure(request.pdb_id, request.structure_data)
+        except ValueError as e:
+            # A malformed accession is the caller's mistake, and saying which
+            # is more use than "failed to process structure".
+            raise HTTPException(status_code=400, detail=str(e))
 
         if not results:
-            raise HTTPException(status_code=400, detail="Failed to process structure")
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"Could not retrieve or parse PDB entry {request.pdb_id}. "
+                    "The entry may not exist, or RCSB may be unreachable."
+                ),
+            )
 
         response_data = {
             "workflow_id": workflow_id,
@@ -83,7 +94,13 @@ async def process_structure(workflow_id: str, request: StructureRequest):
                 "descriptors": results
             },
             "status": "completed",
-            "method": "real_protein_analysis"
+            # The stage describes a structure; it does not modify one. Calling
+            # the method "real_protein_analysis" said only that it was not a
+            # mock, which is not a method name.
+            "method": "biopython_structure_description",
+            # Lifted to the top level so the stage that commits this result to
+            # the ledger hashes the record alongside it, as the other stages do.
+            "provenance": results.get("provenance"),
         }
 
         logger.info(f"Structure processing completed for {request.pdb_id}")

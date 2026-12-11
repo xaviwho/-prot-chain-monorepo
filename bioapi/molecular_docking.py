@@ -16,11 +16,12 @@ import os
 import tempfile
 import shutil
 import time
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass, field
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
+from Bio.Data import PDBData as PDB
 
 from provenance import build_provenance, hash_text
 
@@ -108,15 +109,107 @@ class DockingResult:
 # Receptor preparation (PDB -> PDBQT via Open Babel)
 # ---------------------------------------------------------------------------
 
-def prepare_receptor_pdbqt(pdb_content: str, work_dir: str) -> str:
+# Monatomic ions that are part of the protein's functional state and must stay
+# in the receptor: the catalytic zinc of a metalloprotease, the magnesium of a
+# kinase. Removing these would dock against a protein that cannot do its job.
+STRUCTURAL_IONS = {
+    "ZN", "MG", "CA", "FE", "FE2", "MN", "CU", "CU1", "NI", "CO",
+    "NA", "K", "CL", "CD", "HG",
+}
+
+
+def strip_receptor_pdb(pdb_content: str) -> Tuple[str, Dict[str, Any]]:
+    """
+    Remove everything from a PDB that must not be part of the docking receptor.
+
+    A structure downloaded from the PDB is a record of a crystallography
+    experiment, not a docking target. It carries ordered water, whatever the
+    crystallographer soaked in, and — for most entries worth docking against —
+    the inhibitor the structure was solved with. 1HPV, the entry this pipeline
+    was run on, contains 80 waters and all 35 atoms of amprenavir.
+
+    Handed to Open Babel unfiltered, every one of those atoms became part of
+    the rigid receptor, so compounds were docked into a site already occupied
+    by a known inhibitor. Scores from such a run describe the surface of
+    another ligand, not the protein.
+
+    What is kept: amino acids, including modified ones such as
+    selenomethionine, and monatomic ions that are part of the protein's
+    function. What goes: water, and every other hetero group.
+
+    Returns the filtered text and a record of what was taken out, so the
+    removal appears in the results rather than happening silently.
+    """
+    kept_lines = []
+    removed_waters = 0
+    removed_groups = {}
+
+    for line in pdb_content.splitlines():
+        record = line[:6].strip()
+
+        if record == "ATOM":
+            kept_lines.append(line)
+            continue
+
+        if record == "HETATM":
+            resname = line[17:20].strip().upper()
+
+            if resname in ("HOH", "WAT", "DOD"):
+                removed_waters += 1
+                continue
+
+            # A modified residue of the chain, such as MSE, is written as
+            # HETATM but is part of the protein.
+            if resname in PDB.protein_letters_3to1_extended or resname in STRUCTURAL_IONS:
+                kept_lines.append(line)
+                continue
+
+            removed_groups[resname] = removed_groups.get(resname, 0) + 1
+            continue
+
+        if record in ("TER", "END"):
+            kept_lines.append(line)
+
+        # Everything else — headers, CONECT records that may now point at
+        # atoms that are gone, crystallographic annotation — is dropped.
+        # Open Babel needs none of it to build the receptor.
+
+    summary = {
+        "waters_removed": removed_waters,
+        "hetero_groups_removed": removed_groups,
+        "atoms_removed": removed_waters + sum(removed_groups.values()),
+        "atoms_kept": sum(1 for ln in kept_lines if ln[:6].strip() in ("ATOM", "HETATM")),
+    }
+
+    if removed_groups:
+        logger.info(
+            "Receptor preparation removed %d water atoms and hetero groups %s",
+            removed_waters,
+            ", ".join(f"{name} ({n} atoms)" for name, n in sorted(removed_groups.items())),
+        )
+    else:
+        logger.info("Receptor preparation removed %d water atoms", removed_waters)
+
+    return "\n".join(kept_lines) + "\n", summary
+
+
+def prepare_receptor_pdbqt(pdb_content: str, work_dir: str) -> Tuple[str, Dict[str, Any]]:
     """Convert PDB content to PDBQT receptor file using Open Babel."""
     from openbabel import openbabel as ob
 
     pdb_path = os.path.join(work_dir, "receptor.pdb")
     pdbqt_path = os.path.join(work_dir, "receptor.pdbqt")
 
+    cleaned_pdb, strip_summary = strip_receptor_pdb(pdb_content)
+
+    if strip_summary["atoms_kept"] == 0:
+        raise RuntimeError(
+            "Receptor preparation left no atoms. The supplied PDB has no ATOM "
+            "records, so it does not contain a protein to dock against."
+        )
+
     with open(pdb_path, "w") as f:
-        f.write(pdb_content)
+        f.write(cleaned_pdb)
 
     conv = ob.OBConversion()
     conv.SetInAndOutFormats("pdb", "pdbqt")
@@ -140,7 +233,7 @@ def prepare_receptor_pdbqt(pdb_content: str, work_dir: str) -> str:
         raise RuntimeError("Receptor PDBQT preparation failed — output file is empty")
 
     logger.info(f"Receptor PDBQT prepared: {pdbqt_path} ({os.path.getsize(pdbqt_path)} bytes)")
-    return pdbqt_path
+    return pdbqt_path, strip_summary
 
 
 # ---------------------------------------------------------------------------
@@ -539,7 +632,7 @@ class VinaDockingEngine:
         try:
             # Step 1: Prepare receptor (once for all compounds)
             logger.info("Preparing receptor PDBQT...")
-            receptor_path = prepare_receptor_pdbqt(pdb_content, work_dir)
+            receptor_path, receptor_prep = prepare_receptor_pdbqt(pdb_content, work_dir)
 
             # Step 2: Compute docking box from binding site
             docking_config = compute_vina_box(binding_site)
@@ -719,9 +812,15 @@ class VinaDockingEngine:
             return {
                 "status": "success",
                 "method": "autodock_vina",
+                # What was taken out of the receptor is part of the result, not
+                # a detail of how it was computed: whether the pocket was empty
+                # decides what the scores mean.
+                "receptor_preparation": receptor_prep,
                 "provenance": build_provenance(
                     method="autodock_vina",
                     parameters={
+                        "receptor_waters_removed": receptor_prep["waters_removed"],
+                        "receptor_hetero_removed": receptor_prep["hetero_groups_removed"],
                         "exhaustiveness": docking_config.exhaustiveness,
                         "n_poses": docking_config.n_poses,
                         "energy_range": docking_config.energy_range,
@@ -743,7 +842,13 @@ class VinaDockingEngine:
                         "max_compounds": max_compounds,
                     },
                     inputs={
-                        "receptor_pdb": hash_text(pdb_content),
+                        # Both the file as supplied and the receptor actually
+                        # docked against: the second is what produced the
+                        # scores, and the two differ by everything stripped.
+                        "receptor_pdb_as_supplied": hash_text(pdb_content),
+                        "receptor_pdb_docked": hash_text(
+                            strip_receptor_pdb(pdb_content)[0]
+                        ),
                         "compounds": hash_text(
                             "\n".join(sorted(c.get("smiles", "") for c in compounds))
                         ),
