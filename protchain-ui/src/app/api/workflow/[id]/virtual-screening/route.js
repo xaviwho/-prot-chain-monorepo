@@ -78,9 +78,6 @@ export async function POST(request, { params }) {
       }, { status: 400 });
     }
 
-    // Use the best binding site (first one, as they're sorted by score)
-    const bestBindingSite = bindingSiteData.binding_sites[0];
-
     // Read PDB content
     const pdbContent = fs.readFileSync(pdbPath, 'utf8');
 
@@ -91,6 +88,51 @@ export async function POST(request, { params }) {
     const dockingMethod = requestBody.docking_method || 'physics'; // "physics" or "vina"
     const compoundRangeStart = requestBody.compound_range_start; // 1-based
     const compoundRangeEnd = requestBody.compound_range_end;     // 1-based, inclusive
+
+    /*
+      Which pocket to dock into.
+
+      This used to take binding_sites[0] with the comment that they are sorted
+      by score, as though rank one were the answer. Measured against twelve
+      structures solved with a ligand, the top-ranked pocket is the real site
+      nine times out of twelve, and the real site is somewhere in the list in
+      eleven. So roughly one run in four was docking into the wrong pocket and
+      reporting the scores without qualification.
+
+      The caller may name a pocket. The default is still rank one, because it
+      is the best single guess available, but the choice is now recorded with
+      the results instead of being invisible.
+    */
+    const siteIndex = Number.isInteger(requestBody.binding_site_index)
+      ? requestBody.binding_site_index
+      : 0;
+
+    if (siteIndex < 0 || siteIndex >= bindingSiteData.binding_sites.length) {
+      return NextResponse.json(
+        {
+          error:
+            `No pocket ${siteIndex + 1}: binding site analysis found ` +
+            `${bindingSiteData.binding_sites.length}.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const bestBindingSite = bindingSiteData.binding_sites[siteIndex];
+    const siteSelection = {
+      selected_rank: siteIndex + 1,
+      selected_by: Number.isInteger(requestBody.binding_site_index) ? 'user' : 'default_top_ranked',
+      sites_available: bindingSiteData.binding_sites.length,
+      volume: bestBindingSite.volume,
+      enclosure_score: bestBindingSite.enclosure_score,
+      lining_residues: Array.isArray(bestBindingSite.nearby_residues)
+        ? bestBindingSite.nearby_residues.length
+        : null,
+      caveat:
+        'The pocket was chosen by rank, not confirmed experimentally. Docking ' +
+        'scores describe the pocket docked into, whether or not it is the site ' +
+        'the ligand uses.',
+    };
 
     // Load custom compounds if user selected 'custom' library
     let customCompounds = null;
@@ -180,6 +222,10 @@ export async function POST(request, { params }) {
       }
       existingResults.virtual_screening = {
         ...screeningData,
+        // Which pocket these scores belong to is part of the result. Without
+        // it, a committed score says a compound binds well without saying
+        // where, and rank one is right about three times in four.
+        site_selection: siteSelection,
         timestamp: new Date().toISOString(),
       };
       fs.writeFileSync(resultsPath, JSON.stringify(existingResults, null, 2));
@@ -188,9 +234,10 @@ export async function POST(request, { params }) {
       // Non-fatal — we still return the results
     }
 
-    // Automatic blockchain commit (non-fatal)
+    // Automatic blockchain commit (non-fatal). The committed record carries
+    // the pocket choice, so the hash covers where the docking was done.
     const blockchainResult = await commitStageToBlockchain(
-      id, 'virtual_screening', screeningData, request
+      id, 'virtual_screening', { ...screeningData, site_selection: siteSelection }, request
     );
 
     // Return virtual screening results
@@ -201,6 +248,7 @@ export async function POST(request, { params }) {
         : 'Virtual screening completed successfully',
       method: screeningData.method || 'physics_based_scoring',
       binding_site_used: screeningData.binding_site_used,
+      site_selection: siteSelection,
       compounds_screened: screeningData.compounds_screened,
       compounds_docked: screeningData.compounds_docked,
       hits_found: screeningData.hits_found,

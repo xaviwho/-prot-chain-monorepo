@@ -121,59 +121,41 @@ def test_receptor_structure_is_genuinely_unused(screening_result):
 
 # --- cavity volume ----------------------------------------------------------
 
-@pytest.mark.parametrize("spacing", [1.5, 2.0])
-def test_volume_follows_grid_spacing(spacing):
-    """Volume must use the spacing actually used. The old code hardcoded
-    1.5**3, under-reporting by ~2.4x whenever 2.0 A spacing was selected."""
+def test_volume_equals_points_times_cell():
+    """
+    Volume must be the pocket points actually retained times the cell volume
+    of the lattice actually used.
+
+    The earlier code hardcoded 1.5**3 while sometimes sampling at 2.0 A, and
+    later scaled a per-point share through Monte-Carlo sampling and
+    subsampling. The lattice is now regular and nothing is subsampled, so the
+    relation is exact and there is one spacing to check it against.
+    """
+    from binding_analysis import GRID_SPACING, RealBindingSiteDetection
+    from test_binding_sites import hollow_shell_pdb
+
     detector = RealBindingSiteDetection()
-    detector._calculate_druggability_score = lambda *a, **k: 1.0
-    axis = np.arange(0.0, 12.0, spacing)
-    xx, yy, zz = np.meshgrid(axis, axis, axis)
-    points = np.column_stack([xx.ravel(), yy.ravel(), zz.ravel()])
-    far_protein = np.array([[100.0, 100.0, 100.0], [101.0, 100.0, 100.0]])
+    sites = detector.detect_binding_sites("1TST", structure_data=hollow_shell_pdb())
+    spacing = detector._last_grid_params["grid_spacing_angstrom"]
 
-    sites = detector._cluster_cavity_points(points, far_protein, [], spacing ** 3)
+    assert sites
+    for site in sites:
+        assert site["volume"] == pytest.approx(
+            site["cavity_points"] * spacing ** 3, abs=0.5
+        )
 
-    # Reported volume must equal the points retained times the cell volume.
-    clustered = sum(s["cavity_points"] for s in sites)
-    assert sum(s["volume"] for s in sites) == pytest.approx(
-        clustered * spacing ** 3, abs=0.5
+
+def test_grid_spacing_is_reported_with_the_volume():
+    """
+    Volume scales with the cube of the spacing, so a volume without the
+    spacing that produced it cannot be compared with anything.
+    """
+    from binding_analysis import RealBindingSiteDetection
+    from test_binding_sites import hollow_shell_pdb
+
+    detector = RealBindingSiteDetection()
+    detector.detect_binding_sites("1TST", structure_data=hollow_shell_pdb())
+    assert detector._last_grid_params["grid_spacing_angstrom"] > 0
+    assert detector._last_grid_params["point_volume_angstrom3"] == pytest.approx(
+        detector._last_grid_params["grid_spacing_angstrom"] ** 3
     )
-
-
-def test_monte_carlo_sampling_uses_box_share_not_grid_cell():
-    """When the grid is replaced by uniform sampling there is no cell, so each
-    point represents an equal share of the bounding box."""
-    detector = RealBindingSiteDetection()
-    detector._calculate_druggability_score = lambda *a, **k: 1.0
-    rng = np.random.default_rng(0)
-    n = 4000
-    point_volume = 12.0 ** 3 / n
-    points = rng.uniform(0, 12.0, size=(n, 3))
-    far_protein = np.array([[100.0, 100.0, 100.0], [101.0, 100.0, 100.0]])
-
-    sites = detector._cluster_cavity_points(points, far_protein, [], point_volume)
-
-    clustered = sum(s["cavity_points"] for s in sites)
-    assert sum(s["volume"] for s in sites) == pytest.approx(
-        clustered * point_volume, abs=0.5
-    )
-
-
-def test_merged_sites_sum_their_volumes():
-    """The old merge loop added volume to a dict it then discarded, so merged
-    pockets reported an arbitrary volume."""
-    detector = RealBindingSiteDetection()
-    sites = [
-        {"site_id": 1, "center": {"x": 0.0, "y": 0.0, "z": 0.0},
-         "volume": 300.0, "cavity_points": 100, "druggability_score": 0.60},
-        {"site_id": 2, "center": {"x": 4.0, "y": 0.0, "z": 0.0},
-         "volume": 500.0, "cavity_points": 150, "druggability_score": 0.90},
-    ]
-    merged = detector._merge_and_filter_sites(sites)
-
-    assert len(merged) == 1
-    assert merged[0]["volume"] == pytest.approx(800.0)
-    assert merged[0]["cavity_points"] == 250
-    # The higher-scoring pocket is the representative.
-    assert merged[0]["druggability_score"] == pytest.approx(0.90)

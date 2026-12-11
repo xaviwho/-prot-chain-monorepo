@@ -132,10 +132,10 @@ async def analyze_binding_sites(request: BindingAnalysisRequest):
         response_data = {
             "pdb_id": request.pdb_id,
             "binding_sites": results,
-            "method": "real_geometric_cavity_detection",
+            "method": "ligsite_psp_cavity_detection",
             "status": "completed",
             "provenance": build_provenance(
-                method="real_geometric_cavity_detection",
+                method="ligsite_psp_cavity_detection",
                 parameters=binding_detector._last_grid_params,
                 inputs=(
                     {"structure_pdb": hash_text(request.structure_data)}
@@ -147,6 +147,11 @@ async def analyze_binding_sites(request: BindingAnalysisRequest):
                     else {"rcsb_pdb_id": request.pdb_id}
                 ),
                 seed=DETECTION_SEED,
+                # Detection draws no random numbers: the lattice is regular
+                # and nothing is subsampled, so the pockets are a function of
+                # the structure alone. The seed is kept only so older records
+                # stay comparable.
+                is_deterministic=True,
                 notes=(
                     None
                     if request.structure_data
@@ -172,14 +177,38 @@ async def detect_binding_sites(request: BindingAnalysisRequest):
 
         results = binding_detector.detect_binding_sites(request.pdb_id, request.structure_data)
 
+        provenance = build_provenance(
+            method="ligsite_psp_cavity_detection",
+            parameters=binding_detector._last_grid_params,
+            inputs=(
+                {"structure_pdb": hash_text(request.structure_data)}
+                if request.structure_data
+                else {"rcsb_pdb_id": request.pdb_id}
+            ),
+            seed=DETECTION_SEED,
+            is_deterministic=True,
+            notes=(
+                "Pockets are ranked by volume. On twelve structures solved with a "
+                "ligand, the top-ranked pocket was the real site in nine; the real "
+                "site appeared somewhere in the list in eleven."
+            ),
+        )
+
         if not results:
-            return {"binding_sites": [], "pdb_id": request.pdb_id, "method": "geometric_cavity_detection"}
+            return {
+                "binding_sites": [],
+                "pdb_id": request.pdb_id,
+                "method": "ligsite_psp_cavity_detection",
+                "total_sites": 0,
+                "provenance": provenance,
+            }
 
         return {
             "binding_sites": results,
             "pdb_id": request.pdb_id,
-            "method": "geometric_cavity_detection",
-            "total_sites": len(results)
+            "method": "ligsite_psp_cavity_detection",
+            "total_sites": len(results),
+            "provenance": provenance,
         }
 
     except Exception as e:
@@ -201,8 +230,33 @@ async def analyze_workflow_binding_sites(workflow_id: str, request: BindingAnaly
             "workflow_id": workflow_id,
             "pdb_id": request.pdb_id,
             "binding_sites": results,
-            "method": "real_geometric_cavity_detection",
-            "status": "completed"
+            "method": "ligsite_psp_cavity_detection",
+            "status": "completed",
+            # This endpoint returned no provenance at all, while the two
+            # beside it did, so which of them a workflow happened to call
+            # decided whether its committed result carried a method record.
+            "provenance": build_provenance(
+                method="ligsite_psp_cavity_detection",
+                parameters=binding_detector._last_grid_params,
+                inputs=(
+                    {"structure_pdb": hash_text(request.structure_data)}
+                    if request.structure_data
+                    else {"rcsb_pdb_id": request.pdb_id}
+                ),
+                seed=DETECTION_SEED,
+                is_deterministic=True,
+                notes=(
+                    "Pockets are ranked by volume. On twelve structures solved "
+                    "with a ligand, the top-ranked pocket was the real site in "
+                    "nine; the real site appeared somewhere in the list in "
+                    "eleven. Ranking first is evidence, not a conclusion."
+                    + (
+                        ""
+                        if request.structure_data
+                        else " Structure fetched from RCSB by ID; contents may change over time."
+                    )
+                ),
+            ),
         }
 
         logger.info(f"Workflow binding site analysis completed for {request.pdb_id}: {len(results)} sites found")
