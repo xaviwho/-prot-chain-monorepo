@@ -1,3 +1,4 @@
+import json
 import logging
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
@@ -431,7 +432,16 @@ async def virtual_screening(request: VirtualScreeningRequest):
                 "max_compounds": request.max_compounds or 50,
                 "custom_compounds_supplied": bool(request.custom_compounds),
             },
-            inputs={"binding_site": hash_text(repr(sorted(request.binding_site.items())))},
+            # json.dumps with sorted keys, not repr of a sorted items list:
+            # repr renders Python objects, so the hash of the same pocket could
+            # differ between interpreter versions and could not be checked from
+            # anywhere but Python.
+            inputs={
+                "binding_site": hash_text(
+                    json.dumps(request.binding_site, sort_keys=True,
+                               separators=(",", ":"), default=str)
+                )
+            },
             # Pure descriptor arithmetic: no sampling anywhere in this stage.
             is_deterministic=True,
             notes=(
@@ -441,8 +451,8 @@ async def virtual_screening(request: VirtualScreeningRequest):
         )
 
         logger.info(
-            f"Virtual screening completed: {results['compounds_screened']} screened, "
-            f"{results['hits_found']} hits"
+            "Virtual screening completed: %s compounds ranked",
+            results["compounds_screened"],
         )
         return AnalysisResponse(success=True, data=results)
 
@@ -490,6 +500,11 @@ async def vina_docking(request: VinaDockingRequest):
                     "hba": c.hba,
                     "rotatable_bonds": c.rotatable_bonds,
                     "tpsa": c.tpsa,
+                    # Carried through so the docking stage can report binding
+                    # energy per heavy atom without re-parsing the SMILES.
+                    "heavy_atoms": c.heavy_atoms,
+                    "pubchem_cid": c.pubchem_cid,
+                    "inchikey": c.inchikey,
                     "lipinski_violations": sum([
                         1 if c.molecular_weight > 500 else 0,
                         1 if c.logp > 5 else 0,

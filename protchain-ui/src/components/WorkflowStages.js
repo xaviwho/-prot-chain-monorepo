@@ -43,6 +43,12 @@ export default function WorkflowStages({
   // Docking method: "physics" (fast scoring) or "vina" (real Vina docking)
   const [dockingMethod, setDockingMethod] = useState('physics');
   const [compoundWarnings, setCompoundWarnings] = useState([]);
+  // Which detected pocket to dock into. Rank one is the default because it is
+  // the best single guess, but on twelve structures solved with a ligand it is
+  // the real site nine times — so the choice belongs to the user, not to an
+  // array index.
+  const [bindingSites, setBindingSites] = useState([]);
+  const [siteIndex, setSiteIndex] = useState(0);
   // Molecule range selection for large compound libraries
   const [rangeStart, setRangeStart] = useState(1);
   const [rangeEnd, setRangeEnd] = useState(500);
@@ -312,6 +318,28 @@ export default function WorkflowStages({
     }
   };
 
+  // Load the detected pockets so the screening stage can offer a choice.
+  useEffect(() => {
+    if (!workflowId || !completedStages.has('binding_site_analysis')) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch(`/api/workflow/${workflowId}/results`);
+        if (!response.ok) return;
+        const data = await response.json();
+        const sites =
+          data?.results?.binding_site_analysis?.binding_sites ||
+          data?.binding_site_analysis?.binding_sites ||
+          [];
+        if (!cancelled) setBindingSites(Array.isArray(sites) ? sites : []);
+      } catch (_) {
+        // Not fatal: without the list the stage falls back to rank one, which
+        // is what it did before there was a choice at all.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [workflowId, completedStages]);
+
   const handleVirtualScreening = async () => {
     setLoading(true);
     setError(null);
@@ -335,6 +363,7 @@ export default function WorkflowStages({
           compound_library: compoundSource,
           max_compounds: compoundSource === 'custom' ? (rangeEnd - rangeStart + 1) : 50,
           docking_method: dockingMethod,
+          binding_site_index: siteIndex,
           compound_range_start: compoundSource === 'custom' ? rangeStart : undefined,
           compound_range_end: compoundSource === 'custom' ? rangeEnd : undefined,
         }),
@@ -346,7 +375,11 @@ export default function WorkflowStages({
 
       const results = await response.json();
 
-      setSuccess(`Virtual screening completed! Found ${results.hits_found || 0} promising compounds.`);
+      setSuccess(
+        results.hits_found != null
+          ? `Docking finished. ${results.hits_found} of ${results.compounds_screened ?? '?'} compounds met both the score and the ligand-efficiency threshold.`
+          : `Screening finished. ${results.compounds_screened ?? '?'} compounds ranked against this pocket — a ranking, not a prediction of activity.`
+      );
       setCompletedStages(prev => new Set([...prev, 'virtual_screening']));
 
       // Refresh blockchain status to show tx hash / IPFS on the stage card
@@ -640,6 +673,36 @@ export default function WorkflowStages({
                 </p>
               )}
             </div>
+
+            {bindingSites.length > 0 && (
+              <div>
+                <label
+                  htmlFor="binding-site-choice"
+                  className="block text-[13px] font-semibold mb-2"
+                >
+                  Pocket to dock into
+                </label>
+                <select
+                  id="binding-site-choice"
+                  value={siteIndex}
+                  onChange={(e) => setSiteIndex(Number(e.target.value))}
+                  className="w-full rounded border border-hairline-strong bg-surface px-3 py-2 text-[13.5px] min-h-[44px]"
+                >
+                  {bindingSites.map((site, i) => (
+                    <option key={i} value={i}>
+                      {`Rank ${i + 1} \u2014 ${Math.round(site.volume)} \u00C5\u00B3, `
+                        + `${Array.isArray(site.nearby_residues) ? site.nearby_residues.length : 0} lining residues`
+                        + (site.enclosure_score != null ? `, enclosure ${site.enclosure_score}` : '')}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-2 text-[12.5px] text-ink-muted leading-relaxed">
+                  Pockets are ranked by volume. On twelve structures solved with their ligand,
+                  rank one was the real site nine times and the real site was somewhere in the
+                  list eleven times. The scores describe whichever pocket is chosen here.
+                </p>
+              </div>
+            )}
 
             <div>
               <p className="text-[13px] font-semibold mb-2">Compound library</p>

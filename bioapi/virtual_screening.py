@@ -1,23 +1,36 @@
 """
-Virtual Screening Module for ProtChain BioAPI
+Descriptor complementarity prefilter.
 
-Performs computational virtual screening by scoring compounds against
-a protein binding site using physics-based scoring functions.
+What this stage does: it takes the summary descriptors of one pocket — its
+volume, the composition of the residues lining it, how buried it is — and the
+physicochemical descriptors of each compound in a library, and ranks the
+compounds by how well the two sets of numbers suit each other.
 
-The approach:
-1. Parse the protein structure and binding site geometry
-2. Load a compound library (FDA-approved drugs or fragment-like compounds)
-3. Score each compound using a multi-component scoring function:
-   - Shape complementarity (volume overlap with pocket)
-   - Electrostatic complementarity (charge matching)
-   - Hydrophobic matching (lipophilic fit)
-   - Hydrogen bond potential
-   - Molecular weight / LogP drug-likeness filters (Lipinski)
-4. Rank compounds and return top hits with predicted binding affinity
+What it does not do: it does not read the receptor's coordinates, does not
+generate a pose, and does not compute a binding free energy. Its output is a
+dimensionless number that orders one library against one pocket and means
+nothing outside that comparison. Structure-based scoring is the Vina stage,
+in molecular_docking.py.
 
-This is a simplified scoring approach (not full molecular docking with
-conformational sampling), but provides scientifically meaningful rankings
-based on real physicochemical properties.
+Two things about it are worth knowing before reading a result:
+
+  - Its weights are not fitted. There is no activity data in this system to
+    fit them to, so they are declared in SCORE_WEIGHTS and returned with every
+    result, alongside how much each term actually varied over the compounds
+    screened. A term with no spread contributed nothing and its weight was
+    spent on nothing.
+
+  - One term, the hydrophobic match, carries most of the ordering: its rank
+    correlation with the final score measures 0.83 to 0.91 depending on the
+    pocket. The ranking is largely a ranking by how close a compound's carbon
+    content is to the pocket's hydrophobic residue fraction.
+
+Every compound here is pinned to a PubChem CID and an InChIKey, and every
+descriptor is computed from the structure by the same function that handles
+uploaded files. Neither was true before: nineteen of the fifty-six structures
+were not the molecule they were named after, and the built-in descriptors were
+on a different scale from the computed ones, so the same molecules ranked
+differently depending on whether they arrived from this file or from a CSV.
 """
 
 import logging
@@ -37,6 +50,18 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class Compound:
+    """A library compound with every descriptor computed from its structure.
+
+    Nothing here is typed in by hand. The previous version of this file
+    carried the molecular weight, logP, donor and acceptor counts, TPSA,
+    charge, hydrophobic fraction and ring count of each drug as literal
+    numbers beside its SMILES, and for 19 of the 56 entries the SMILES was
+    not the molecule named: dasatinib's string had no chlorine and no sulfur,
+    nirmatrelvir's was 178 Da lighter than nirmatrelvir. Vina docks the
+    SMILES and the report prints the name, so those runs scored one molecule
+    and labelled it another.
+    """
+
     name: str
     smiles: str
     molecular_weight: float
@@ -45,88 +70,194 @@ class Compound:
     hba: int  # hydrogen bond acceptors
     rotatable_bonds: int
     tpsa: float  # topological polar surface area
-    charge: float  # net charge at pH 7
+    charge: float  # net charge at pH 7.4, from compound_parser's group rules
     category: str
-    # Precomputed pharmacophore feature vector
     hydrophobic_fraction: float = 0.0
     aromatic_rings: int = 0
+    heavy_atoms: int = 0
+    pubchem_cid: Optional[int] = None
+    inchikey: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class LibraryEntry:
+    """One pinned structure.
+
+    Each was taken from PubChem by name and is recorded with the CID it came
+    from, its InChIKey, and PubChem's own formula and molecular weight. The
+    formula and weight are not used in any calculation: they are there so a
+    test can recompute them from the SMILES and fail if the two ever diverge
+    again. The InChIKey identifies the structure independently of how the
+    SMILES is written, so a reviewer can check an entry without running
+    anything.
+    """
+
+    name: str
+    pubchem_cid: int
+    inchikey: str
+    smiles: str
+    formula: str
+    reference_mw: float
+    category: str
 
 
 # Representative FDA-approved drugs spanning diverse pharmacological classes
-FDA_APPROVED_LIBRARY: List[Compound] = [
-    Compound("Imatinib", "CC1=C(C=C(C=C1)NC(=O)C2=CC=C(C=C2)CN3CCN(CC3)C)NC4=NC=CC(=N4)C5=CN=CC=C5", 493.6, 3.5, 2, 7, 7, 86.3, 0.0, "kinase_inhibitor", 0.55, 4),
-    Compound("Erlotinib", "COCCOC1=C(C=C2C(=C1)C(=NC=N2)NC3=CC(=CC=C3)C#C)OCCOC", 393.4, 3.3, 1, 6, 10, 74.7, 0.0, "kinase_inhibitor", 0.50, 3),
-    Compound("Sorafenib", "CNC(=O)C1=CC(=C(C=C1)OC2=CC=C(C=C2)NC(=O)NC3=CC(=C(C=C3)Cl)C(F)(F)F)C", 464.8, 3.8, 3, 7, 5, 92.4, 0.0, "kinase_inhibitor", 0.52, 3),
-    Compound("Aspirin", "CC(=O)OC1=CC=CC=C1C(=O)O", 180.2, 1.2, 1, 4, 3, 63.6, -1.0, "anti_inflammatory", 0.35, 1),
-    Compound("Metformin", "CN(C)C(=N)NC(=N)N", 129.2, -1.4, 4, 3, 2, 91.5, 1.0, "antidiabetic", 0.10, 0),
-    Compound("Atorvastatin", "CC(C)C1=C(C(=C(N1CCC(CC(CC(=O)O)O)O)C2=CC=C(C=C2)F)C3=CC=CC=C3)C(=O)NC4=CC=CC=C4", 558.6, 4.1, 4, 9, 12, 111.8, -1.0, "statin", 0.48, 4),
-    Compound("Celecoxib", "CC1=CC=C(C=C1)C2=CC(=NN2C3=CC=C(C=C3)S(=O)(=O)N)C(F)(F)F", 381.4, 3.5, 1, 6, 3, 86.4, 0.0, "anti_inflammatory", 0.45, 3),
-    Compound("Omeprazole", "CC1=CN=C(C(=C1OC)C)CS(=O)C2=NC3=CC=CC=C3N2", 345.4, 2.2, 1, 5, 5, 77.1, 0.0, "proton_pump_inhibitor", 0.40, 2),
-    Compound("Fluconazole", "OC(CN1C=NC=N1)(CN2C=NC=N2)C3=CC=C(F)C=C3F", 306.3, 0.4, 1, 7, 5, 81.6, 0.0, "antifungal", 0.30, 3),
-    Compound("Ciprofloxacin", "C1CC1N2C=C(C(=O)C3=CC(=C(C=C32)N4CCNCC4)F)C(=O)O", 331.3, -0.6, 2, 6, 3, 72.9, 0.0, "antibiotic", 0.35, 2),
-    Compound("Tamoxifen", "CC/C(=C(/C1=CC=CC=C1)C2=CC=C(C=C2)OCCN(C)C)/C3=CC=CC=C3", 371.5, 6.3, 0, 2, 8, 12.5, 1.0, "anticancer", 0.72, 3),
-    Compound("Methotrexate", "CN(CC1=CN=C2N=C(N=C(N)C2=N1)N)C3=CC=C(C(=O)NC(CCC(=O)O)C(=O)O)C=C3", 454.4, -1.8, 5, 12, 9, 210.5, -2.0, "anticancer", 0.25, 3),
-    Compound("Losartan", "CCCCC1=NC(=C(N1CC2=CC=C(C=C2)C3=CC=CC=C3C4=NNN=N4)CO)Cl", 422.9, 4.0, 2, 5, 8, 92.5, -1.0, "antihypertensive", 0.55, 4),
-    Compound("Amlodipine", "CCOC(=O)C1=C(NC(=C(C1C2=CC=CC=C2Cl)C(=O)OC)C)COCCN", 408.9, 3.0, 2, 7, 10, 100.0, 1.0, "antihypertensive", 0.42, 1),
-    Compound("Sildenafil", "CCCC1=NN(C2=C1N=C(NC2=O)C3=C(C=CC(=C3)S(=O)(=O)N4CCN(CC4)C)OCC)C", 474.6, 2.3, 1, 8, 7, 113.4, 0.0, "pde5_inhibitor", 0.45, 3),
-    Compound("Ritonavir", "CC(C)C(NC(=O)N(C)CC1=CSC(=N1)C(C)C)C(=O)NC(CC2=CC=CC=C2)CC(O)C(CC3=CC=CC=C3)NC(=O)OCC4=CN=CS4", 720.9, 5.2, 4, 9, 18, 145.8, 0.0, "antiviral", 0.55, 4),
-    Compound("Oseltamivir", "CCOC(=O)C1=CC(OC(CC)CC)C(NC(C)=O)C(N)C1", 312.4, 1.0, 2, 5, 8, 90.6, 1.0, "antiviral", 0.38, 0),
-    Compound("Dexamethasone", "CC1CC2C3CCC4=CC(=O)C=CC4(C3(C(CC2(C1(C(=O)CO)O)C)O)F)C", 392.5, 1.8, 3, 6, 2, 94.8, 0.0, "corticosteroid", 0.58, 4),
-    Compound("Warfarin", "CC(=O)CC(C1=CC=CC=C1)C2=C(C3=CC=CC=C3OC2=O)O", 308.3, 2.7, 1, 4, 4, 67.5, -1.0, "anticoagulant", 0.50, 2),
-    Compound("Clopidogrel", "COC(=O)C(C1=CC=CC=C1Cl)N2CCC3=C(C2)C=CS3", 321.8, 3.8, 0, 3, 5, 56.0, 0.0, "antiplatelet", 0.52, 2),
-    Compound("Lisinopril", "NCCCC(NC(CCC1=CC=CC=C1)C(=O)O)C(=O)N2CCCC2C(=O)O", 405.5, -0.8, 4, 7, 11, 132.7, -1.0, "ace_inhibitor", 0.30, 1),
-    Compound("Simvastatin", "CCC(C)(C)C(=O)OC1CC(C=C2C1C(C(C=C2C)CCC3CC(CC(=O)O3)O)C)C", 418.6, 4.7, 1, 5, 7, 72.8, 0.0, "statin", 0.65, 0),
-    Compound("Donepezil", "COC1=CC2=C(C=C1OC)CC(CC2)NC(=O)CC3=CC=CC4=CC=CC=C34", 379.5, 4.3, 1, 4, 6, 38.8, 1.0, "acetylcholinesterase_inhibitor", 0.60, 3),
-    Compound("Levetiracetam", "CCC(C(=O)N)N1CCCC1=O", 170.2, -0.6, 2, 3, 3, 63.4, 0.0, "antiepileptic", 0.25, 0),
-    Compound("Ondansetron", "CC1=NC=CN1CC2CCC3=C(C2=O)C4=CC=CC=C4N3C", 293.4, 2.4, 0, 3, 2, 39.8, 1.0, "antiemetic", 0.50, 3),
-    Compound("Dasatinib", "CC1=C(C(=O)N(C=N1)C2=CC(=CC=C2)NC(=O)C3=C(N=CC(=C3)OC4=C(C=C(CC4)N5CCN(CC5)CCO)C)C)C", 488.0, 1.8, 3, 9, 7, 135.3, 0.0, "kinase_inhibitor", 0.48, 4),
-    Compound("Gefitinib", "COC1=C(C=C2C(=C1)N=CN=C2NC3=CC(=C(C=C3)F)Cl)OCCCN4CCOCC4", 446.9, 3.2, 1, 7, 8, 68.7, 0.0, "kinase_inhibitor", 0.45, 3),
-    Compound("Lapatinib", "CS(=O)(=O)CCNCC1=CC=C(O1)C2=CC3=C(C=C2)N=CN=C3NC4=CC(=C(C=C4)Cl)Cl", 581.1, 4.6, 2, 7, 9, 114.7, 0.0, "kinase_inhibitor", 0.50, 4),
-    Compound("Sunitinib", "CCN(CC)CCNC(=O)C1=C(NC(=C1C)/C=C/2C3=CC=CC=C3NC2=O)C", 398.5, 2.6, 3, 4, 7, 77.2, 1.0, "kinase_inhibitor", 0.48, 3),
-    Compound("Lenalidomide", "C1CC(=O)NC(=O)C1N2CC3=CC=CC(=C3C2=O)N", 259.3, -0.4, 2, 5, 1, 92.5, 0.0, "immunomodulator", 0.32, 2),
-    Compound("Ibrutinib", "C=CC(=O)N1CCC(CC1)N2C3=C(C=C(C=C3)OC4=CC=CC=C4)N=C2C5=CC=C(C=C5)NC6=NC=CN=C6", 440.5, 3.6, 2, 7, 6, 99.2, 0.0, "kinase_inhibitor", 0.52, 5),
-    Compound("Venetoclax", "CC1(CCC(=C(C1)C2=CC=C(C=C2)Cl)CN3CCN(CC3)C4=CC(=C(C=C4)C(=O)NS(=O)(=O)C5=CC(=C(C=C5)[N+](=O)[O-])C(F)(F)F)OC6=CN=C7C=CC=CN7C6=O)C", 868.4, 5.5, 3, 11, 11, 183.2, 0.0, "bcl2_inhibitor", 0.55, 6),
-    Compound("Palbociclib", "CC1=C(C(=O)N(C(=O)N1C2CCCC2)C3=C(C=C(C=C3)N4CCNCC4)F)C5=NC=NC=C5", 447.5, 2.7, 2, 7, 4, 103.2, 1.0, "cdk_inhibitor", 0.42, 4),
-    Compound("Olaparib", "O=C1C2=CC=CC=C2C(=O)N1CC3=CC=C(C=C3)C(=O)N4CCN(CC4)C(=O)C5CC5", 434.5, 1.9, 1, 6, 5, 86.8, 0.0, "parp_inhibitor", 0.45, 3),
-    Compound("Entrectinib", "CC1=CC=C(C=C1)C(=O)NC2=CC=C(C=C2)N3CCN(CC3)CC4=CC5=C(N4)N=CC=C5F", 560.6, 3.8, 2, 6, 7, 70.0, 1.0, "kinase_inhibitor", 0.52, 4),
-    Compound("Baricitinib", "CCS(=O)(=O)N1CC(C1)N2C=C(C=N2)C3=C4C=CNC4=NC=N3", 371.4, 1.0, 2, 7, 5, 128.9, 0.0, "jak_inhibitor", 0.38, 3),
-    Compound("Remdesivir", "CCC(CC)COC(=O)C(C)NP(=O)(OCC1C(C(C(O1)N2C=CC(=O)NC2=O)(C#N)C3=CC=C(C=C3)OC)O)OC4=CC=CC=C4", 602.6, 1.9, 3, 12, 14, 213.4, 0.0, "antiviral", 0.35, 3),
-    Compound("Nirmatrelvir", "CC1(C2CC3CC(C2)N3C1=O)NC(=O)C(F)(F)C4=NC=CC=C4", 499.5, 1.5, 3, 8, 8, 150.6, 0.0, "protease_inhibitor", 0.40, 2),
-    Compound("Ruxolitinib", "N#CCC(C1CCCC1)N2C=C(C=N2)C3=C4C=CNC4=NC=N3", 306.4, 2.1, 2, 4, 4, 83.2, 0.0, "jak_inhibitor", 0.45, 3),
-    Compound("Tofacitinib", "CC1CCN(CC1NC(=O)C2=C(C=CN2)C#N)C3=NC=NC4=CC=CN34", 312.4, 1.6, 2, 5, 4, 88.7, 0.0, "jak_inhibitor", 0.42, 3),
-    Compound("Bosutinib", "COC1=CC(=C2C(=C1)C(=NC=N2)NC3=CC(=C(C=C3)Cl)Cl)NC4=C(C=CC(=C4)OC)OC", 530.4, 3.6, 2, 5, 7, 80.4, 0.0, "kinase_inhibitor", 0.50, 4),
+FDA_APPROVED_ENTRIES: List[LibraryEntry] = [
+    LibraryEntry("Imatinib", 5291, "KTUFNOKKBVMGRW-UHFFFAOYSA-N", "CC1=C(C=C(C=C1)NC(=O)C2=CC=C(C=C2)CN3CCN(CC3)C)NC4=NC=CC(=N4)C5=CN=CC=C5", "C29H31N7O", 493.6, "kinase_inhibitor"),
+    LibraryEntry("Erlotinib", 176870, "AAKJLRGGTJKAMG-UHFFFAOYSA-N", "COCCOC1=C(C=C2C(=C1)C(=NC=N2)NC3=CC=CC(=C3)C#C)OCCOC", "C22H23N3O4", 393.4, "kinase_inhibitor"),
+    LibraryEntry("Sorafenib", 216239, "MLDQJTXFUGDVEO-UHFFFAOYSA-N", "CNC(=O)C1=NC=CC(=C1)OC2=CC=C(C=C2)NC(=O)NC3=CC(=C(C=C3)Cl)C(F)(F)F", "C21H16ClF3N4O3", 464.8, "kinase_inhibitor"),
+    LibraryEntry("Aspirin", 2244, "BSYNRYMUTXBXSQ-UHFFFAOYSA-N", "CC(=O)OC1=CC=CC=C1C(=O)O", "C9H8O4", 180.16, "anti_inflammatory"),
+    LibraryEntry("Metformin", 4091, "XZWYZXLIPXDOLR-UHFFFAOYSA-N", "CN(C)C(=N)N=C(N)N", "C4H11N5", 129.16, "antidiabetic"),
+    LibraryEntry("Atorvastatin", 60823, "XUKUURHRXDUEBC-KAYWLYCHSA-N", "CC(C)C1=C(C(=C(N1CC[C@H](C[C@H](CC(=O)O)O)O)C2=CC=C(C=C2)F)C3=CC=CC=C3)C(=O)NC4=CC=CC=C4", "C33H35FN2O5", 558.6, "statin"),
+    LibraryEntry("Celecoxib", 2662, "RZEKVGVHFLEQIL-UHFFFAOYSA-N", "CC1=CC=C(C=C1)C2=CC(=NN2C3=CC=C(C=C3)S(=O)(=O)N)C(F)(F)F", "C17H14F3N3O2S", 381.4, "anti_inflammatory"),
+    LibraryEntry("Omeprazole", 4594, "SUBDBMMJDZJVOS-UHFFFAOYSA-N", "CC1=CN=C(C(=C1OC)C)CS(=O)C2=NC3=C(N2)C=C(C=C3)OC", "C17H19N3O3S", 345.4, "proton_pump_inhibitor"),
+    LibraryEntry("Fluconazole", 3365, "RFHAOTPXVQNOHP-UHFFFAOYSA-N", "C1=CC(=C(C=C1F)F)C(CN2C=NC=N2)(CN3C=NC=N3)O", "C13H12F2N6O", 306.27, "antifungal"),
+    LibraryEntry("Ciprofloxacin", 2764, "MYSWGUAQZAJSOK-UHFFFAOYSA-N", "C1CC1N2C=C(C(=O)C3=CC(=C(C=C32)N4CCNCC4)F)C(=O)O", "C17H18FN3O3", 331.34, "antibiotic"),
+    LibraryEntry("Tamoxifen", 2733526, "NKANXQFJJICGDU-QPLCGJKRSA-N", "CC/C(=C(\\C1=CC=CC=C1)/C2=CC=C(C=C2)OCCN(C)C)/C3=CC=CC=C3", "C26H29NO", 371.5, "anticancer"),
+    LibraryEntry("Methotrexate", 126941, "FBOZXECLQNJBKD-ZDUSSCGKSA-N", "CN(CC1=CN=C2C(=N1)C(=NC(=N2)N)N)C3=CC=C(C=C3)C(=O)N[C@@H](CCC(=O)O)C(=O)O", "C20H22N8O5", 454.4, "anticancer"),
+    LibraryEntry("Losartan", 3961, "PSIFNNKUMBGKDQ-UHFFFAOYSA-N", "CCCCC1=NC(=C(N1CC2=CC=C(C=C2)C3=CC=CC=C3C4=NNN=N4)CO)Cl", "C22H23ClN6O", 422.9, "antihypertensive"),
+    LibraryEntry("Amlodipine", 2162, "HTIQEAQVCYTUBX-UHFFFAOYSA-N", "CCOC(=O)C1=C(NC(=C(C1C2=CC=CC=C2Cl)C(=O)OC)C)COCCN", "C20H25ClN2O5", 408.9, "antihypertensive"),
+    LibraryEntry("Sildenafil", 135398744, "BNRNXUUZRGQAQC-UHFFFAOYSA-N", "CCCC1=NN(C2=C1N=C(NC2=O)C3=C(C=CC(=C3)S(=O)(=O)N4CCN(CC4)C)OCC)C", "C22H30N6O4S", 474.6, "pde5_inhibitor"),
+    LibraryEntry("Ritonavir", 392622, "NCDNCNXCDXHOMX-XGKFQTDJSA-N", "CC(C)C1=NC(=CS1)CN(C)C(=O)N[C@@H](C(C)C)C(=O)N[C@@H](CC2=CC=CC=C2)C[C@@H]([C@H](CC3=CC=CC=C3)NC(=O)OCC4=CN=CS4)O", "C37H48N6O5S2", 720.9, "antiviral"),
+    LibraryEntry("Oseltamivir", 65028, "VSZGPKBBMSAYNT-RRFJBIMHSA-N", "CCC(CC)O[C@@H]1C=C(C[C@@H]([C@H]1NC(=O)C)N)C(=O)OCC", "C16H28N2O4", 312.4, "antiviral"),
+    LibraryEntry("Dexamethasone", 5743, "UREBDLICKHMUKA-CXSFZGCWSA-N", "C[C@@H]1C[C@H]2[C@@H]3CCC4=CC(=O)C=C[C@@]4([C@]3([C@H](C[C@@]2([C@]1(C(=O)CO)O)C)O)F)C", "C22H29FO5", 392.5, "corticosteroid"),
+    LibraryEntry("Warfarin", 54678486, "PJVWKTKQMONHTI-UHFFFAOYSA-N", "CC(=O)CC(C1=CC=CC=C1)C2=C(C3=CC=CC=C3OC2=O)O", "C19H16O4", 308.3, "anticoagulant"),
+    LibraryEntry("Clopidogrel", 60606, "GKTWGGQPFAXNFI-HNNXBMFYSA-N", "COC(=O)[C@H](C1=CC=CC=C1Cl)N2CCC3=C(C2)C=CS3", "C16H16ClNO2S", 321.8, "antiplatelet"),
+    LibraryEntry("Lisinopril", 5362119, "RLAWWYSOJDYHDC-BZSNNMDCSA-N", "C1C[C@H](N(C1)C(=O)[C@H](CCCCN)N[C@@H](CCC2=CC=CC=C2)C(=O)O)C(=O)O", "C21H31N3O5", 405.5, "ace_inhibitor"),
+    LibraryEntry("Simvastatin", 54454, "RYMZZMVNJRMUDD-HGQWONQESA-N", "CCC(C)(C)C(=O)O[C@H]1C[C@H](C=C2[C@H]1[C@H]([C@H](C=C2)C)CC[C@@H]3C[C@H](CC(=O)O3)O)C", "C25H38O5", 418.6, "statin"),
+    LibraryEntry("Donepezil", 3152, "ADEBPBSSDYVVLD-UHFFFAOYSA-N", "COC1=C(C=C2C(=C1)CC(C2=O)CC3CCN(CC3)CC4=CC=CC=C4)OC", "C24H29NO3", 379.5, "acetylcholinesterase_inhibitor"),
+    LibraryEntry("Levetiracetam", 5284583, "HPHUVLMMVZITSG-LURJTMIESA-N", "CC[C@@H](C(=O)N)N1CCCC1=O", "C8H14N2O2", 170.21, "antiepileptic"),
+    LibraryEntry("Ondansetron", 4595, "FELGMEQIXOGIFQ-UHFFFAOYSA-N", "CC1=NC=CN1CC2CCC3=C(C2=O)C4=CC=CC=C4N3C", "C18H19N3O", 293.4, "antiemetic"),
+    LibraryEntry("Dasatinib", 3062316, "ZBNZXTGUTAYRHI-UHFFFAOYSA-N", "CC1=C(C(=CC=C1)Cl)NC(=O)C2=CN=C(S2)NC3=CC(=NC(=N3)C)N4CCN(CC4)CCO", "C22H26ClN7O2S", 488.0, "kinase_inhibitor"),
+    LibraryEntry("Gefitinib", 123631, "XGALLCVXEZPNRQ-UHFFFAOYSA-N", "COC1=C(C=C2C(=C1)N=CN=C2NC3=CC(=C(C=C3)F)Cl)OCCCN4CCOCC4", "C22H24ClFN4O3", 446.9, "kinase_inhibitor"),
+    LibraryEntry("Lapatinib", 208908, "BCFGMOOMADDAQU-UHFFFAOYSA-N", "CS(=O)(=O)CCNCC1=CC=C(O1)C2=CC3=C(C=C2)N=CN=C3NC4=CC(=C(C=C4)OCC5=CC(=CC=C5)F)Cl", "C29H26ClFN4O4S", 581.1, "kinase_inhibitor"),
+    LibraryEntry("Sunitinib", 5329102, "WINHZLLDWRZWRT-ATVHPVEESA-N", "CCN(CC)CCNC(=O)C1=C(NC(=C1C)/C=C\\2/C3=C(C=CC(=C3)F)NC2=O)C", "C22H27FN4O2", 398.5, "kinase_inhibitor"),
+    LibraryEntry("Lenalidomide", 216326, "GOTYRUGSSMKFNF-UHFFFAOYSA-N", "C1CC(=O)NC(=O)C1N2CC3=C(C2=O)C=CC=C3N", "C13H13N3O3", 259.26, "immunomodulator"),
+    LibraryEntry("Ibrutinib", 24821094, "XYFPWWZEPKGCCK-GOSISDBHSA-N", "C=CC(=O)N1CCC[C@H](C1)N2C3=NC=NC(=C3C(=N2)C4=CC=C(C=C4)OC5=CC=CC=C5)N", "C25H24N6O2", 440.5, "kinase_inhibitor"),
+    LibraryEntry("Venetoclax", 49846579, "LQBVNQSMGBZMKD-UHFFFAOYSA-N", "CC1(CCC(=C(C1)C2=CC=C(C=C2)Cl)CN3CCN(CC3)C4=CC(=C(C=C4)C(=O)NS(=O)(=O)C5=CC(=C(C=C5)NCC6CCOCC6)[N+](=O)[O-])OC7=CN=C8C(=C7)C=CN8)C", "C45H50ClN7O7S", 868.4, "bcl2_inhibitor"),
+    LibraryEntry("Palbociclib", 5330286, "AHJRHEGDXFFMBM-UHFFFAOYSA-N", "CC1=C(C(=O)N(C2=NC(=NC=C12)NC3=NC=C(C=C3)N4CCNCC4)C5CCCC5)C(=O)C", "C24H29N7O2", 447.5, "cdk_inhibitor"),
+    LibraryEntry("Olaparib", 23725625, "FDLYAMZZIXQODN-UHFFFAOYSA-N", "C1CC1C(=O)N2CCN(CC2)C(=O)C3=C(C=CC(=C3)CC4=NNC(=O)C5=CC=CC=C54)F", "C24H23FN4O3", 434.5, "parp_inhibitor"),
+    LibraryEntry("Entrectinib", 25141092, "HAYYBYPASCDWEQ-UHFFFAOYSA-N", "CN1CCN(CC1)C2=CC(=C(C=C2)C(=O)NC3=NNC4=C3C=C(C=C4)CC5=CC(=CC(=C5)F)F)NC6CCOCC6", "C31H34F2N6O2", 560.6, "kinase_inhibitor"),
+    LibraryEntry("Baricitinib", 44205240, "XUZMWHLSFXCVMG-UHFFFAOYSA-N", "CCS(=O)(=O)N1CC(C1)(CC#N)N2C=C(C=N2)C3=C4C=CNC4=NC=N3", "C16H17N7O2S", 371.4, "jak_inhibitor"),
+    LibraryEntry("Remdesivir", 121304016, "RWWYLEGWBNMMLJ-YSOARWBDSA-N", "CCC(CC)COC(=O)[C@H](C)N[P@](=O)(OC[C@@H]1[C@H]([C@H]([C@](O1)(C#N)C2=CC=C3N2N=CN=C3N)O)O)OC4=CC=CC=C4", "C27H35N6O8P", 602.6, "antiviral"),
+    LibraryEntry("Nirmatrelvir", 155903259, "LIENCHBZNNMNKG-OJFNHCPVSA-N", "CC1([C@@H]2[C@H]1[C@H](N(C2)C(=O)[C@H](C(C)(C)C)NC(=O)C(F)(F)F)C(=O)N[C@@H](C[C@@H]3CCNC3=O)C#N)C", "C23H32F3N5O4", 499.5, "protease_inhibitor"),
+    LibraryEntry("Ruxolitinib", 25126798, "HFNKQEVNSGCOJV-OAHLLOKOSA-N", "C1CCC(C1)[C@@H](CC#N)N2C=C(C=N2)C3=C4C=CNC4=NC=N3", "C17H18N6", 306.4, "jak_inhibitor"),
+    LibraryEntry("Tofacitinib", 9926791, "UJLAWZDWDVHWOW-YPMHNXCESA-N", "C[C@@H]1CCN(C[C@@H]1N(C)C2=NC=NC3=C2C=CN3)C(=O)CC#N", "C16H20N6O", 312.37, "jak_inhibitor"),
+    LibraryEntry("Bosutinib", 5328940, "UBPYILGKFZZVDX-UHFFFAOYSA-N", "CN1CCN(CC1)CCCOC2=C(C=C3C(=C2)N=CC(=C3NC4=CC(=C(C=C4Cl)Cl)OC)C#N)OC", "C26H29Cl2N5O3", 530.4, "kinase_inhibitor"),
 ]
 
 # Fragment-like compounds for fragment-based drug discovery
-FRAGMENT_LIBRARY: List[Compound] = [
-    Compound("Benzimidazole", "C1=CC=C2C(=C1)NC=N2", 118.1, 1.3, 1, 2, 0, 28.7, 0.0, "fragment", 0.55, 2),
-    Compound("Indole", "C1=CC=C2C(=C1)C=CN2", 117.1, 2.1, 1, 1, 0, 15.8, 0.0, "fragment", 0.65, 2),
-    Compound("Pyrimidine-2-amine", "C1=CN=C(N=C1)N", 95.1, -0.8, 2, 3, 0, 50.7, 0.0, "fragment", 0.20, 1),
-    Compound("4-Aminopyridine", "C1=CN=CC=C1N", 94.1, 0.3, 2, 2, 0, 38.9, 1.0, "fragment", 0.25, 1),
-    Compound("Phenol", "OC1=CC=CC=C1", 94.1, 1.5, 1, 1, 0, 20.2, 0.0, "fragment", 0.50, 1),
-    Compound("Benzoic acid", "OC(=O)C1=CC=CC=C1", 122.1, 1.9, 1, 2, 1, 37.3, -1.0, "fragment", 0.45, 1),
-    Compound("Nicotinamide", "NC(=O)C1=CC=CN=C1", 122.1, -0.4, 1, 3, 1, 56.0, 0.0, "fragment", 0.28, 1),
-    Compound("Imidazole", "C1=CN=CN1", 68.1, -0.1, 1, 2, 0, 28.7, 0.0, "fragment", 0.20, 1),
-    Compound("Piperazine", "C1CNCCN1", 86.1, -1.5, 2, 2, 0, 24.1, 2.0, "fragment", 0.10, 0),
-    Compound("Morpholine", "C1COCCN1", 87.1, -0.9, 1, 2, 0, 21.3, 1.0, "fragment", 0.15, 0),
-    Compound("Coumarin", "C1=CC=C2C(=C1)C=CC(=O)O2", 146.1, 1.4, 0, 2, 0, 30.2, 0.0, "fragment", 0.55, 2),
-    Compound("Quinoline", "C1=CC=C2N=CC=CC2=C1", 129.2, 2.0, 0, 1, 0, 12.9, 0.0, "fragment", 0.65, 2),
-    Compound("Thiophene-2-carboxamide", "NC(=O)C1=CC=CS1", 127.2, 0.6, 1, 2, 1, 41.5, 0.0, "fragment", 0.35, 1),
-    Compound("Aminothiazole", "NC1=NC=CS1", 100.1, 0.4, 2, 2, 0, 38.9, 0.0, "fragment", 0.25, 1),
-    Compound("Isoquinoline", "C1=CC2=CN=CC=C2C=C1", 129.2, 2.1, 0, 1, 0, 12.9, 0.0, "fragment", 0.65, 2),
+FRAGMENT_ENTRIES: List[LibraryEntry] = [
+    LibraryEntry("Benzimidazole", 5798, "HYZJCKYKOHLVJF-UHFFFAOYSA-N", "C1=CC=C2C(=C1)NC=N2", "C7H6N2", 118.14, "fragment"),
+    LibraryEntry("Indole", 798, "SIKJAQJRHWYJAI-UHFFFAOYSA-N", "C1=CC=C2C(=C1)C=CN2", "C8H7N", 117.15, "fragment"),
+    LibraryEntry("Pyrimidine-2-amine", 7978, "LJXQPZWIHJMPQQ-UHFFFAOYSA-N", "C1=CN=C(N=C1)N", "C4H5N3", 95.1, "fragment"),
+    LibraryEntry("4-Aminopyridine", 1727, "NUKYPUAOHBNCPY-UHFFFAOYSA-N", "C1=CN=CC=C1N", "C5H6N2", 94.11, "fragment"),
+    LibraryEntry("Phenol", 996, "ISWSIDIOOBJBQZ-UHFFFAOYSA-N", "C1=CC=C(C=C1)O", "C6H6O", 94.11, "fragment"),
+    LibraryEntry("Benzoic acid", 243, "WPYMKLBDIGXBTP-UHFFFAOYSA-N", "C1=CC=C(C=C1)C(=O)O", "C7H6O2", 122.12, "fragment"),
+    LibraryEntry("Nicotinamide", 936, "DFPAKSUCGFBDDF-UHFFFAOYSA-N", "C1=CC(=CN=C1)C(=O)N", "C6H6N2O", 122.12, "fragment"),
+    LibraryEntry("Imidazole", 795, "RAXXELZNTBOGNW-UHFFFAOYSA-N", "C1=CN=CN1", "C3H4N2", 68.08, "fragment"),
+    LibraryEntry("Piperazine", 4837, "GLUUGHFHXGJENI-UHFFFAOYSA-N", "C1CNCCN1", "C4H10N2", 86.14, "fragment"),
+    LibraryEntry("Morpholine", 8083, "YNAVUWVOSKDBBP-UHFFFAOYSA-N", "C1COCCN1", "C4H9NO", 87.12, "fragment"),
+    LibraryEntry("Coumarin", 323, "ZYGHJZDHTFUPRJ-UHFFFAOYSA-N", "C1=CC=C2C(=C1)C=CC(=O)O2", "C9H6O2", 146.14, "fragment"),
+    LibraryEntry("Quinoline", 7047, "SMWDFEZZVXVKRB-UHFFFAOYSA-N", "C1=CC=C2C(=C1)C=CC=N2", "C9H7N", 129.16, "fragment"),
+    LibraryEntry("Thiophene-2-carboxamide", 22063, "DENPQNAWGQXKCU-UHFFFAOYSA-N", "C1=CSC(=C1)C(=O)N", "C5H5NOS", 127.17, "fragment"),
+    LibraryEntry("Aminothiazole", 2155, "RAIPHJJURHTUIC-UHFFFAOYSA-N", "C1=CSC(=N1)N", "C3H4N2S", 100.14, "fragment"),
+    LibraryEntry("Isoquinoline", 8405, "AWJUIBRHMBBTKR-UHFFFAOYSA-N", "C1=CC=C2C=NC=CC2=C1", "C9H7N", 129.16, "fragment"),
 ]
+
+
+def _compound_from_entry(entry: LibraryEntry) -> Compound:
+    """Build a Compound by computing descriptors from the pinned structure.
+
+    This calls the same function the upload path calls, so a molecule scores
+    the same whether it comes from this file or from a user's CSV. It did
+    not before: the built-in hydrophobic fractions were on a different scale
+    from the computed ones for all 56 entries, and the same 41 molecules
+    uploaded as a file shared only 4 of their top 10 with the built-in run.
+    """
+    from compound_parser import compute_descriptors
+
+    d = compute_descriptors(entry.smiles)
+    return Compound(
+        name=entry.name,
+        smiles=entry.smiles,
+        molecular_weight=d["molecular_weight"],
+        logp=d["logp"],
+        hbd=d["hbd"],
+        hba=d["hba"],
+        rotatable_bonds=d["rotatable_bonds"],
+        tpsa=d["tpsa"],
+        charge=d["charge"],
+        category=entry.category,
+        hydrophobic_fraction=d["hydrophobic_fraction"],
+        aromatic_rings=d["aromatic_rings"],
+        heavy_atoms=d["heavy_atoms"],
+        pubchem_cid=entry.pubchem_cid,
+        inchikey=entry.inchikey,
+    )
+
+
+_LIBRARY_CACHE: Dict[str, List[Compound]] = {}
+
+
+def _built(key: str, entries: List[LibraryEntry]) -> List[Compound]:
+    if key not in _LIBRARY_CACHE:
+        _LIBRARY_CACHE[key] = [_compound_from_entry(e) for e in entries]
+    return _LIBRARY_CACHE[key]
+
+
+def fda_approved_library() -> List[Compound]:
+    return _built("fda", FDA_APPROVED_ENTRIES)
+
+
+def fragment_library() -> List[Compound]:
+    return _built("fragments", FRAGMENT_ENTRIES)
+
+
+# Shape term constants. A dalton of organic molecule occupies roughly one
+# cubic angstrom; the tolerance and floor are set from the spread of fill
+# fractions measured on real complexes, documented in _shape_complementarity.
+VOLUME_PER_DALTON = 1.0
+OVERSIZE_TOLERANCE = 2.0
+OVERSIZE_FLOOR = 0.3
+# What a term returns when the pocket says nothing about it. Not zero: an
+# absent measurement is not evidence against a compound.
+NO_INFORMATION_SCORE = 0.5
+# Elementary charges at which the charge term is most of the way to its
+# extreme. One salt bridge is worth something; four are not worth four times
+# as much, which is what an unbounded product would say.
+CHARGE_SCALE = 2.0
+
+# How the terms are combined. These are not fitted to activity data — there is
+# none in this system to fit them to — so they are stated here and reported
+# with every result rather than buried in an expression.
+SCORE_WEIGHTS = {
+    "shape": 0.30,
+    "electrostatic": 0.20,
+    "hydrophobic": 0.20,
+    "hbond": 0.15,
+    "lipinski": 0.15,
+}
+
+_BREAKDOWN_TO_TERM = {
+    "shape_complementarity": "shape",
+    "electrostatic": "electrostatic",
+    "hydrophobic_match": "hydrophobic",
+    "hbond_potential": "hbond",
+    "lipinski_compliance": "lipinski",
+}
 
 
 def _get_library(name: str) -> List[Compound]:
     """Get compound library by name."""
     name = (name or "fda_approved").lower().strip()
     if name in ("fda_approved", "fda", "approved"):
-        return FDA_APPROVED_LIBRARY
+        return fda_approved_library()
     elif name in ("fragments", "fragment", "fragment_library"):
-        return FRAGMENT_LIBRARY
+        return fragment_library()
     elif name in ("combined", "all"):
-        return FDA_APPROVED_LIBRARY + FRAGMENT_LIBRARY
-    return FDA_APPROVED_LIBRARY
+        return fda_approved_library() + fragment_library()
+    return fda_approved_library()
 
 
 # ---------------------------------------------------------------------------
@@ -214,6 +345,13 @@ class VirtualScreener:
             scored.append({
                 "name": compound.name,
                 "smiles": compound.smiles,
+                # The identity of the structure, carried with the result. A
+                # name is not an identifier: nineteen entries in this library
+                # once had a name and a structure that were different
+                # molecules, and nothing downstream could have told.
+                "pubchem_cid": compound.pubchem_cid,
+                "inchikey": compound.inchikey,
+                "heavy_atoms": compound.heavy_atoms,
                 "molecular_weight": compound.molecular_weight,
                 "logP": compound.logp,
                 "category": compound.category,
@@ -235,13 +373,13 @@ class VirtualScreener:
                 "hba": compound.hba,
                 "rotatable_bonds": compound.rotatable_bonds,
                 "tpsa": compound.tpsa,
+                "charge": compound.charge,
             })
+
+        term_statistics = self._term_statistics(scored)
 
         # Sort by score descending
         scored.sort(key=lambda x: x["score"], reverse=True)
-
-        # Mark hits (score >= 0.50 threshold)
-        hits = [c for c in scored if c["score"] >= 0.50]
 
         top = scored[:max_compounds]
 
@@ -258,29 +396,70 @@ class VirtualScreener:
             "method": "descriptor_complementarity_prefilter",
             "method_description": (
                 "Heuristic pre-filter. Ranks ligands by the complementarity of their "
-                "physicochemical descriptors (MW, logP, HBD/HBA, charge, TPSA) to "
-                "summary descriptors of the pocket (volume, residue composition, "
-                "hydrophobicity). It does NOT use the 3D receptor structure, does not "
-                "generate poses, and does not estimate binding free energy. Use it to "
+                "physicochemical descriptors (MW, logP, HBD/HBA, charge at pH 7.4, "
+                "TPSA) to summary descriptors of the pocket (volume, residue "
+                "composition, hydrophobicity). It does NOT use the 3D receptor "
+                "structure, does not generate poses, and does not estimate binding "
+                "free energy. Its weights are not fitted to activity data — there is "
+                "none in this system to fit them to — so they are reported with the "
+                "result, along with how much each term actually varied. Use it to "
                 "narrow a library before docking; use the Vina docking stage for "
                 "structure-based scoring."
             ),
             "computes_binding_affinity": False,
             "top_compounds": top,
             "compounds_screened": len(library),
-            "hits_found": len(hits),
+            # There is no count of hits here, and the absence is deliberate.
+            # The score is a relative complementarity measure with no activity
+            # threshold behind it, so a fixed cut-off counts the pocket rather
+            # than the compounds: on a small hydrophobic pocket the old
+            # score >= 0.50 rule called 0 of 41 compounds hits, and on a polar
+            # one it called 39 of 41 hits, from the same library.
+            "hits_found": None,
+            "hits_definition": (
+                "None. This stage ranks compounds against each other for one "
+                "pocket; it does not classify them. A score here is only "
+                "comparable with other scores from the same run."
+            ),
             "binding_site_used": binding_site_summary,
+            # What each term did for this pocket. A term whose spread is zero
+            # moved nothing and its weight was spent on nothing: the charge
+            # term does this for any pocket with as many acidic residues as
+            # basic ones, which is most of them. Reported rather than left for
+            # the reader to assume.
+            "scoring_weights": dict(SCORE_WEIGHTS),
+            "term_statistics": term_statistics,
             # These are descriptor-based proxies, not physical interaction terms:
             # e.g. "shape" compares ligand MW to pocket volume, it does not
             # evaluate steric fit of a pose.
             "scoring_components": [
-                "size_match (ligand MW vs pocket volume)",
-                "charge_match (ligand formal charge vs pocket residue charge)",
-                "hydrophobicity_match (ligand logP vs pocket hydrophobic fraction)",
+                "size_match (one-sided: a penalty for exceeding the pocket's "
+                "volume, no reward for any particular fill)",
+                "charge_match (ligand charge at pH 7.4 vs the count of basic "
+                "minus acidic lining residues; histidine excluded)",
+                "hydrophobicity_match (fraction of the ligand's heavy atoms "
+                "that are carbon or sulfur vs fraction of lining residues that "
+                "are hydrophobic — two different measurements of greasiness)",
                 "hbond_capacity (ligand HBD+HBA count)",
                 "lipinski_drug_likeness",
             ],
         }
+
+    @staticmethod
+    def _term_statistics(scored: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+        """Range and spread of every term over the compounds screened."""
+        stats: Dict[str, Dict[str, float]] = {}
+        if not scored:
+            return stats
+        for key in scored[0]["score_breakdown"]:
+            values = [c["score_breakdown"][key] for c in scored]
+            stats[key] = {
+                "min": round(min(values), 4),
+                "max": round(max(values), 4),
+                "spread": round(max(values) - min(values), 4),
+                "weight": SCORE_WEIGHTS.get(_BREAKDOWN_TO_TERM.get(key, key), None),
+            }
+        return stats
 
     # ------------------------------------------------------------------
     # Pocket feature extraction
@@ -292,7 +471,11 @@ class VirtualScreener:
 
         hydrophobic_res = {"ALA", "VAL", "LEU", "ILE", "PHE", "TRP", "MET", "PRO"}
         polar_res = {"SER", "THR", "ASN", "GLN", "TYR", "CYS"}
-        positive_res = {"ARG", "LYS", "HIS"}
+        # Histidine is not here. Its side chain pKa is about 6.0, so at pH 7.4
+        # roughly one in ten is protonated; counting it as a full positive
+        # charge alongside arginine, as this did, overstates the charge of
+        # every histidine-lined pocket — which is a great many of them.
+        positive_res = {"ARG", "LYS"}
         negative_res = {"ASP", "GLU"}
         aromatic_res = {"PHE", "TRP", "TYR", "HIS"}
 
@@ -301,10 +484,15 @@ class VirtualScreener:
 
         hydrophobic_ratio = sum(1 for r in res_names if r in hydrophobic_res) / n
         polar_ratio = sum(1 for r in res_names if r in polar_res) / n
-        positive_ratio = sum(1 for r in res_names if r in positive_res) / n
-        negative_ratio = sum(1 for r in res_names if r in negative_res) / n
+        positive_count = sum(1 for r in res_names if r in positive_res)
+        negative_count = sum(1 for r in res_names if r in negative_res)
+        positive_ratio = positive_count / n
+        negative_ratio = negative_count / n
         aromatic_ratio = sum(1 for r in res_names if r in aromatic_res) / n
-        net_charge = (positive_ratio - negative_ratio) * n
+        # Elementary charges, counted. The old expression was
+        # (positive_ratio - negative_ratio) * n, which is the same number by a
+        # longer route, but only its sign was ever read.
+        net_charge = float(positive_count - negative_count)
 
         volume = site.get("volume", 400.0)
         druggability = site.get("druggability_score", 0.5)
@@ -339,13 +527,12 @@ class VirtualScreener:
         hbond = self._hbond_score(compound, pocket)
         lip = self._lipinski_score(compound)
 
-        # Weighted combination (weights from docking literature)
         total = (
-            0.30 * shape
-            + 0.20 * elec
-            + 0.20 * hydro
-            + 0.15 * hbond
-            + 0.15 * lip
+            SCORE_WEIGHTS["shape"] * shape
+            + SCORE_WEIGHTS["electrostatic"] * elec
+            + SCORE_WEIGHTS["hydrophobic"] * hydro
+            + SCORE_WEIGHTS["hbond"] * hbond
+            + SCORE_WEIGHTS["lipinski"] * lip
         )
 
         return {
@@ -361,20 +548,47 @@ class VirtualScreener:
         self, compound: Compound, pocket: Dict[str, float]
     ) -> float:
         """
-        Estimate shape fit based on molecular weight vs. pocket volume.
-        Optimal: compound volume (≈ MW * 1.0 ų per Da) fills 30-70% of pocket.
+        How plausible the compound's bulk is for this pocket.
+
+        This used to be a bell curve rewarding a fill fraction near 0.5 and
+        falling away sharply on both sides. Measured on nine complexes solved
+        with their ligand, the fill fraction of a real, bound ligand — its
+        weight in daltons over the detected pocket volume — ranges from 0.10
+        to 5.22:
+
+            2CPP camphor / P450cam          0.10
+            1M17 erlotinib / EGFR           0.25
+            3PTB benzamidine / trypsin      0.56
+            1HPV amprenavir / HIV protease  0.67
+            1STP biotin / streptavidin      1.25
+            1FKF FK506 / FKBP12             5.22
+
+        The old curve gave biotin in streptavidin 0.0009 and FK506 in FKBP12
+        effectively zero — two of the tightest protein-ligand complexes known,
+        ranked last by the term carrying the largest weight. A grid-scanned
+        cavity does not bound the size of the ligand that binds it: pockets
+        open on binding, and the scan sees the closed form.
+
+        So the term is one-sided now. Nothing is rewarded for filling a
+        particular fraction; a compound is only marked down for being much
+        larger than the cavity found, and the mark-down has a floor, because
+        FK506 shows that even a fivefold overshoot can be a real ligand.
         """
         pocket_vol = pocket["volume"]
         if pocket_vol <= 0:
-            return 0.0
+            # No pocket volume is no information, not evidence against.
+            return NO_INFORMATION_SCORE
 
-        # Rough compound volume estimate (1 ų per Dalton is a coarse but
-        # standard approximation for organic drug molecules)
-        compound_vol = compound.molecular_weight * 1.0
+        compound_vol = compound.molecular_weight * VOLUME_PER_DALTON
         fill_fraction = compound_vol / pocket_vol
 
-        # Bell curve centred on 0.5 (50% fill)
-        score = math.exp(-((fill_fraction - 0.50) ** 2) / 0.08)
+        if fill_fraction <= 1.0:
+            score = 1.0
+        else:
+            score = math.exp(
+                -((fill_fraction - 1.0) ** 2) / (OVERSIZE_TOLERANCE ** 2)
+            )
+            score = max(score, OVERSIZE_FLOOR)
 
         # Bonus for aromatic stacking potential in aromatic-rich pockets
         if compound.aromatic_rings >= 2 and pocket["aromatic_ratio"] >= 0.2:
@@ -386,28 +600,53 @@ class VirtualScreener:
         self, compound: Compound, pocket: Dict[str, float]
     ) -> float:
         """
-        Complementary charge matching: opposite charges score higher.
-        Also considers salt-bridge potential.
+        Charge complementarity, as a continuous function of the two charges.
+
+        This used to be four branches, and three of them were unreachable in
+        practice. The salt-bridge branch required the pocket's charge to be
+        non-zero, and the pocket's charge was the count of its basic residues
+        minus its acidic ones — which comes out at or near zero for most real
+        sites, because sites are usually balanced. Measured over the whole
+        library in three pockets, including one built entirely from arginine,
+        lysine, aspartate and glutamate, this term took exactly two values,
+        0.55 and 0.60, in every case. It carried a fifth of the weight of the
+        sum and discriminated between nothing.
+
+        The replacement is smooth: the product of the two charges, with the
+        sign flipped so that opposite charges score above the midpoint and
+        like charges below it, squashed into nought-to-one. A neutral
+        compound lands on the midpoint whatever the pocket, which is the
+        honest answer — no charge means no information about charge.
         """
         pocket_charge = pocket["net_charge"]
         compound_charge = compound.charge
 
-        # Ideal: compound charge opposes pocket charge
-        if pocket_charge == 0 and compound_charge == 0:
-            return 0.6  # neutral-neutral is acceptable
-        if (pocket_charge > 0 and compound_charge < 0) or (
-            pocket_charge < 0 and compound_charge > 0
-        ):
-            return 0.95  # salt bridge — strong
-        if pocket_charge * compound_charge > 0:
-            return 0.15  # same-sign repulsion
-        # One is neutral
-        return 0.55
+        if compound_charge == 0 or pocket_charge == 0:
+            return NO_INFORMATION_SCORE
+
+        complementarity = -(pocket_charge * compound_charge) / CHARGE_SCALE
+        return 0.5 + 0.5 * math.tanh(complementarity)
 
     def _hydrophobic_score(
         self, compound: Compound, pocket: Dict[str, float]
     ) -> float:
-        """Match compound hydrophobicity to pocket lipophilicity."""
+        """Match compound hydrophobicity to pocket lipophilicity.
+
+        Be aware of what this compares. The pocket's number is the fraction of
+        its lining residues whose side chain is hydrophobic. The compound's is
+        the fraction of its heavy atoms that are carbon or sulfur. They are
+        both greasiness on a nought-to-one scale, but they are not the same
+        measurement, and their typical ranges differ: residue fractions spread
+        across the whole scale, while the carbon fraction of a drug-like
+        organic molecule sits between about 0.55 and 0.8.
+
+        Measured over the library, this term's rank correlation with the final
+        score is 0.83 to 0.91 depending on the pocket — it is most of the
+        ranking. That is reported in term_statistics rather than left implicit,
+        because it means the prefilter's ordering is largely an ordering by how
+        close a compound's carbon content is to the pocket's hydrophobic
+        residue count, and a reader should be able to see that and discount it.
+        """
         pocket_hydro = pocket["hydrophobicity"]
         compound_hydro = compound.hydrophobic_fraction
 

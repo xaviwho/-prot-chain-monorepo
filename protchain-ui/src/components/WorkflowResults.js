@@ -394,7 +394,7 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
           `"Generated On","${new Date().toISOString()}"`,
           `"Method","${isVina ? 'AutoDock Vina' : (vsData.method || 'physics_based_scoring').replace(/_/g, ' ')}"`,
           `"Compounds Screened","${vsData.compounds_screened || compounds.length}"`,
-          `"Hits Found","${vsData.hits_found || 0}"`,
+          `"Hits Found","${vsData.hits_found ?? 'n/a — this stage ranks, it does not classify'}"`,
           `"Compound Library","${vsData.compound_library || 'N/A'}"`,
         ];
         if (isVina) {
@@ -412,13 +412,17 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
 
         // CSV header row — all compound fields
         const header = [
-          'Rank', 'Name', 'SMILES', 'Category', 'Prefilter Score (0-1)',
+          'Rank', 'Name', 'SMILES', 'Category',
+          ...(isVina ? [] : ['Prefilter Complementarity (0-1, dimensionless)']),
           'Molecular Weight', 'LogP',
-          'HBD', 'HBA', 'Rotatable Bonds', 'TPSA', 'Charge',
+          'HBD', 'HBA', 'Rotatable Bonds', 'TPSA', 'Charge (pH 7.4)',
           'Aromatic Rings', 'Lipinski Violations',
         ];
         if (isVina) {
-          header.push('Best Pose (kcal/mol)', 'All Pose Scores');
+          header.push(
+            'Best Pose (kcal/mol)', 'All Pose Scores',
+            'Heavy Atoms', 'Ligand Efficiency (kcal/mol per heavy atom)',
+          );
         }
         // Include score breakdown components if present
         const breakdownKeys = compounds[0]?.score_breakdown ? Object.keys(compounds[0].score_breakdown) : [];
@@ -431,7 +435,7 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
             esc(c.name || c.id || `Compound ${i + 1}`),
             esc(c.smiles),
             esc((c.category || 'unknown').replace(/_/g, ' ')),
-            num(c.score),
+            ...(isVina ? [] : [num(c.score)]),
             num(c.molecular_weight, 2),
             num(c.logP ?? c.logp, 2),
             c.hbd ?? 'N/A',
@@ -445,6 +449,12 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
           if (isVina) {
             row.push(c.vina_score_kcal != null ? num(c.vina_score_kcal, 2) : 'N/A');
             row.push(c.all_poses_scores ? c.all_poses_scores.join('; ') : 'N/A');
+            row.push(c.heavy_atoms ?? 'N/A');
+            row.push(
+              c.ligand_efficiency_kcal_per_heavy_atom != null
+                ? num(c.ligand_efficiency_kcal_per_heavy_atom, 3)
+                : 'N/A'
+            );
           }
           breakdownKeys.forEach(k => row.push(num(c.score_breakdown?.[k])));
           return row.map(v => typeof v === 'string' && v.startsWith('"') ? v : esc(v)).join(',');
@@ -2263,10 +2273,23 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
                 <Typography variant="h5" fontWeight="bold">{data.compounds_docked}</Typography>
               </Box>
             )}
-            <Box>
-              <Typography variant="caption" color="text.secondary">Hits Found</Typography>
-              <Typography variant="h5" fontWeight="bold" color="success.main">{data.hits_found || 0}</Typography>
-            </Box>
+            {data.hits_found != null ? (
+              <Tooltip title={data.hits_definition || ''}>
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Hits Found</Typography>
+                  <Typography variant="h5" fontWeight="bold" color="success.main">{data.hits_found}</Typography>
+                </Box>
+              </Tooltip>
+            ) : (
+              <Tooltip title={data.hits_definition || 'This stage ranks compounds; it does not classify them.'}>
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Hits Found</Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                    Not a classifier
+                  </Typography>
+                </Box>
+              </Tooltip>
+            )}
             <Box>
               <Typography variant="caption" color="text.secondary">Method</Typography>
               <Typography variant="body1">{isVinaDocking ? 'AutoDock Vina' : (data.method || 'physics_based_scoring').replace(/_/g, ' ')}</Typography>
@@ -2372,10 +2395,19 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
                   <TableCell sx={{ fontWeight: 'bold' }}>#</TableCell>
                   <TableCell sx={{ fontWeight: 'bold' }}>Compound</TableCell>
                   <TableCell sx={{ fontWeight: 'bold' }}>Category</TableCell>
-                  <TableCell sx={{ fontWeight: 'bold' }} align="right">Score</TableCell>
+                  {!isVinaDocking && (
+                    <Tooltip title="Complementarity of the compound's descriptors to this pocket's descriptors. Dimensionless, and comparable only with other compounds in the same run — it is not an affinity and has no threshold.">
+                      <TableCell sx={{ fontWeight: 'bold' }} align="right">Complementarity</TableCell>
+                    </Tooltip>
+                  )}
                   <Tooltip title="Binding free energy from AutoDock Vina. Only available after the docking stage — the screening pre-filter does not compute an affinity.">
                     <TableCell sx={{ fontWeight: 'bold' }} align="right">Vina Score (kcal/mol)</TableCell>
                   </Tooltip>
+                  {isVinaDocking && (
+                    <Tooltip title="Binding energy per heavy atom. The Vina score grows with molecular size, so ranking by it alone ranks partly by size; 0.3 kcal/mol per atom is the usual line for a tractable starting point.">
+                      <TableCell sx={{ fontWeight: 'bold' }} align="right">Ligand efficiency</TableCell>
+                    </Tooltip>
+                  )}
                   <TableCell sx={{ fontWeight: 'bold' }} align="right">MW</TableCell>
                   <TableCell sx={{ fontWeight: 'bold' }} align="right">LogP</TableCell>
                   <TableCell sx={{ fontWeight: 'bold' }} align="center">Lipinski</TableCell>
@@ -2399,14 +2431,23 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
                         {(compound.category || 'unknown').replace(/_/g, ' ')}
                       </Box>
                     </TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 'bold', color: compound.score >= 0.7 ? 'success.main' : compound.score >= 0.5 ? 'warning.main' : 'text.secondary' }}>
-                      {compound.score?.toFixed(3) || 'N/A'}
-                    </TableCell>
-                    <TableCell align="right">
+                    {!isVinaDocking && (
+                      <TableCell align="right">
+                        {compound.score?.toFixed(3) ?? 'N/A'}
+                      </TableCell>
+                    )}
+                    <TableCell align="right" sx={{ fontWeight: isVinaDocking ? 'bold' : 'normal' }}>
                       {compound.vina_score_kcal != null
                         ? `${compound.vina_score_kcal}`
                         : <Typography variant="caption" color="text.secondary">not docked</Typography>}
                     </TableCell>
+                    {isVinaDocking && (
+                      <TableCell align="right">
+                        {compound.ligand_efficiency_kcal_per_heavy_atom != null
+                          ? compound.ligand_efficiency_kcal_per_heavy_atom.toFixed(2)
+                          : '—'}
+                      </TableCell>
+                    )}
                     <TableCell align="right">{compound.molecular_weight?.toFixed(1) || 'N/A'}</TableCell>
                     <TableCell align="right">{compound.logP?.toFixed(1) || 'N/A'}</TableCell>
                     <TableCell align="center">

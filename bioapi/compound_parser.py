@@ -29,6 +29,173 @@ _SMILES_ALIASES = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Net charge at physiological pH
+# ---------------------------------------------------------------------------
+#
+# The screening prefilter weights charge complementarity at 0.20, so the number
+# matters. It used to come from two different places: the built-in library
+# carried a hand-typed charge "at pH 7", while an uploaded file got
+# Chem.GetFormalCharge of the SMILES as written, which is zero for every
+# neutral-form structure. Aspirin was therefore -1 as a library entry and 0 as
+# an uploaded one, and the same molecule scored differently depending on how it
+# arrived.
+#
+# Both paths now use the rules below: a short, readable list of the ionisable
+# groups that actually change state between pH 4 and pH 9, applied to the
+# structure. It is not a pKa predictor. Its limits are known and tested:
+# imidazole and aniline nitrogens are treated as neutral (they are roughly half
+# and almost entirely so at 7.4), and at most one basic centre is protonated,
+# which is right for a diamine whose second pKa is suppressed by the first
+# charge and wrong for a genuine polycation.
+
+_ACIDIC_GROUPS = (
+    ("carboxylic_acid", "[CX3](=O)[OX2H1]"),
+    ("tetrazole", "[nX2,nX3H1]1[nX2][nX2][nX2,nX3H1][cX3]1"),
+    ("sulfonic_acid", "[SX4](=O)(=O)[OX2H1]"),
+    ("phosphate", "[PX4](=O)([OX2H1])[OX2H1,OX1-]"),
+    ("acyl_sulfonamide", "[CX3](=O)[NX3H1][SX4](=O)(=O)"),
+)
+
+# An sp3 nitrogen that is not an amide, aniline, sulfonamide, enamine or
+# nitrile, plus the amidine/guanidine motif.
+_BASIC_GROUPS = (
+    (
+        "aliphatic_amine",
+        "[NX3;H2,H1,H0;!$(N[#6]=[O,N,S]);!$(N[#6;a]);!$(N[SX4]);"
+        "!$(N[CX3]=[CX3]);!$(N#*);!$([N+]);!$(N[OX1,OX2]);!$(Na)]",
+    ),
+    ("amidine_guanidine", "[NX3;!$(N[#6]=[OX1])][CX3]=[NX2;!$(N[OX1])]"),
+)
+
+_SMARTS_CACHE = {}
+
+
+def _acidic_donor(mol, match):
+    """The atom of an acidic group that carries the proton, or None."""
+    for index in match:
+        atom = mol.GetAtomWithIdx(index)
+        if atom.GetSymbol() in ("O", "N") and atom.GetTotalNumHs() > 0:
+            return index
+    return None
+
+
+def _smarts(pattern):
+    from rdkit import Chem
+
+    if pattern not in _SMARTS_CACHE:
+        _SMARTS_CACHE[pattern] = Chem.MolFromSmarts(pattern)
+    return _SMARTS_CACHE[pattern]
+
+
+def net_charge_at_ph(mol) -> Tuple[int, Dict[str, int]]:
+    """Net charge of a molecule at pH 7.4, and which groups produced it.
+
+    Returns ``(charge, groups)``. Starts from the formal charge written into
+    the structure, so a SMILES already drawn as an ion is respected, then
+    deprotonates the acids and protonates one basic centre.
+    """
+    from rdkit import Chem
+
+    groups: Dict[str, int] = {}
+    charge = Chem.GetFormalCharge(mol)
+
+    claimed = set()
+    for label, pattern in _ACIDIC_GROUPS:
+        for match in mol.GetSubstructMatches(_smarts(pattern)):
+            if any(atom in claimed for atom in match):
+                continue
+            # Only a group that still holds its proton has one to lose. A
+            # tetrazole drawn as its anion matches the pattern too, and
+            # counting it would take the charge off twice. The same test is
+            # applied in protonate_at_ph, so the count and the structure it
+            # produces cannot disagree.
+            if _acidic_donor(mol, match) is None:
+                continue
+            claimed.update(match)
+            charge -= 1
+            groups[label] = groups.get(label, 0) + 1
+
+    basic = set()
+    for label, pattern in _BASIC_GROUPS:
+        for match in mol.GetSubstructMatches(_smarts(pattern)):
+            nitrogen = match[0]
+            if nitrogen in basic:
+                continue
+            basic.add(nitrogen)
+            groups[label] = groups.get(label, 0) + 1
+
+    # One proton, however many basic centres: the second amine of a diamine has
+    # its pKa pushed below 7.4 by the charge on the first. Piperazine, imatinib
+    # and metformin all behave this way.
+    if basic:
+        charge += 1
+
+    return int(charge), groups
+
+
+def protonate_at_ph(mol):
+    """Return a copy of ``mol`` with formal charges set for pH 7.4.
+
+    The same rules as :func:`net_charge_at_ph`, applied to the structure
+    rather than counted.
+
+    Nothing in the pipeline docks this form: redocking showed that handing
+    Vina an ionised ligand never improved the pose and sometimes ruined it.
+    What this function is for is checking the rules -- counting charges on
+    matched groups is only meaningful if the assignment can be realised as a
+    structure that sanitises and that MMFF94 can type, and the tests use it to
+    verify exactly that for every library compound.
+    """
+    from rdkit import Chem
+
+    work = Chem.RWMol(mol)
+
+    claimed = set()
+    for _label, pattern in _ACIDIC_GROUPS:
+        for match in work.GetSubstructMatches(_smarts(pattern)):
+            if any(atom in claimed for atom in match):
+                continue
+            donor = _acidic_donor(work, match)
+            if donor is None:
+                continue
+            claimed.update(match)
+            atom = work.GetAtomWithIdx(donor)
+            atom.SetFormalCharge(atom.GetFormalCharge() - 1)
+            atom.SetNumExplicitHs(max(atom.GetTotalNumHs() - 1, 0))
+            atom.SetNoImplicit(True)
+
+    basic = []
+    for _label, pattern in _BASIC_GROUPS:
+        for match in work.GetSubstructMatches(_smarts(pattern)):
+            nitrogen = match[0]
+            if nitrogen not in basic:
+                basic.append(nitrogen)
+
+    # One proton, as in net_charge_at_ph. Where there is a choice, the most
+    # basic centre takes it: an amidine or guanidine nitrogen over a plain
+    # amine, and otherwise the first found, which keeps the result stable.
+    if basic:
+        amidine = {
+            match[0]
+            for match in work.GetSubstructMatches(_smarts(_BASIC_GROUPS[1][1]))
+        }
+        chosen = next((n for n in basic if n in amidine), basic[0])
+        atom = work.GetAtomWithIdx(chosen)
+        atom.SetFormalCharge(atom.GetFormalCharge() + 1)
+        atom.SetNumExplicitHs(atom.GetTotalNumHs() + 1)
+        atom.SetNoImplicit(True)
+
+    out = work.GetMol()
+    try:
+        Chem.SanitizeMol(out)
+    except Exception as exc:  # pragma: no cover - a structure we cannot ionise
+        logger.warning("pH protonation left an unsanitisable molecule (%s); "
+                       "docking the neutral form", exc)
+        return mol
+    return out
+
+
 def _import_rdkit():
     """Lazy-import RDKit so module loads even if rdkit is missing."""
     from rdkit import Chem
@@ -42,7 +209,9 @@ def compute_descriptors(smiles: str) -> Dict[str, Any]:
 
     Returns a dict with:
         molecular_weight, logp, hbd, hba, rotatable_bonds, tpsa,
-        charge, hydrophobic_fraction, aromatic_rings
+        charge (at pH 7.4), formal_charge, ionizable_groups,
+        hydrophobic_fraction, aromatic_rings, heavy_atoms,
+        lipinski_violations
     """
     Chem, Descriptors, rdMolDescriptors = _import_rdkit()
 
@@ -56,7 +225,8 @@ def compute_descriptors(smiles: str) -> Dict[str, Any]:
     hba = Descriptors.NumHAcceptors(mol)
     rot = Descriptors.NumRotatableBonds(mol)
     tpsa = Descriptors.TPSA(mol)
-    charge = float(Chem.GetFormalCharge(mol))
+    charge, charge_groups = net_charge_at_ph(mol)
+    charge = float(charge)
     aromatic_rings = Descriptors.NumAromaticRings(mol)
 
     # Approximate hydrophobic fraction:
@@ -85,9 +255,19 @@ def compute_descriptors(smiles: str) -> Dict[str, Any]:
         "hba": int(hba),
         "rotatable_bonds": int(rot),
         "tpsa": round(tpsa, 2),
+        # Net charge at pH 7.4 from the group rules above, not the formal
+        # charge of the structure as drawn. Both are reported: the rules make
+        # an estimate, and the estimate should be separable from the fact.
         "charge": charge,
+        "formal_charge": float(Chem.GetFormalCharge(mol)),
+        "ionizable_groups": charge_groups,
         "hydrophobic_fraction": hydrophobic_fraction,
         "aromatic_rings": int(aromatic_rings),
+        # Needed to express a docking score per heavy atom. Vina's score grows
+        # with ligand size, so a ranking of raw scores is partly a ranking by
+        # size; ligand efficiency is the usual correction and it cannot be
+        # computed downstream without this number.
+        "heavy_atoms": int(heavy),
         "lipinski_violations": lipinski,
     }
 
