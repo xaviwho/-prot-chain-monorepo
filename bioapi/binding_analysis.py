@@ -8,6 +8,8 @@ from Bio.PDB import PDBParser
 from typing import Dict, Any, List, Optional
 from scipy.spatial import cKDTree
 
+import cofactors
+
 logger = logging.getLogger(__name__)
 
 #: Retained so existing provenance records keep the same field. Detection no
@@ -49,11 +51,30 @@ LINING_RADIUS = 5.0
 MAX_REPORTED_SITES = 10
 
 
-def _is_amino_acid(residue) -> bool:
-    """An amino acid of the chain. Water and ligands are not the protein."""
-    if residue.get_resname().strip().upper() in ("HOH", "WAT", "DOD"):
+def _is_receptor_residue(residue, keep_hetero=frozenset()) -> bool:
+    """Part of the thing a ligand binds to. Water and ligands are not.
+
+    A cofactor is. Burial is what this function feeds, and a heme occupies
+    space exactly as the protein does: counting it as empty makes the pocket
+    swallow the cofactor's volume and puts the centre in the wrong place. On
+    2CPP the top-ranked pocket falls from 1561 to 839 A^3 once the heme is
+    treated as receptor, because half of what was being called cavity was the
+    heme itself.
+
+    ``keep_hetero`` is the same set receptor preparation uses, so detection
+    and docking see one structure rather than two.
+    """
+    resname = residue.get_resname().strip().upper()
+    if resname in ("HOH", "WAT", "DOD") and resname not in keep_hetero:
         return False
-    return bool(PDB.is_aa(residue))
+    if PDB.is_aa(residue):
+        return True
+    return resname in keep_hetero
+
+
+def _is_amino_acid(residue) -> bool:
+    """Backwards-compatible name: the receptor test with no cofactors kept."""
+    return _is_receptor_residue(residue)
 
 
 def _shift(mask: np.ndarray, offset) -> np.ndarray:
@@ -96,8 +117,20 @@ class RealBindingSiteDetection:
         # provenance. Read immediately after detect_binding_sites returns.
         self._last_grid_params: Dict[str, Any] = {}
 
-    def detect_binding_sites(self, pdb_id: str, structure_data: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Detect binding sites using real geometric cavity detection"""
+    def detect_binding_sites(
+        self,
+        pdb_id: str,
+        structure_data: Optional[str] = None,
+        keep_hetero: Optional[List[str]] = None,
+        drop_hetero: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Detect binding sites using real geometric cavity detection.
+
+        ``keep_hetero`` and ``drop_hetero`` select which hetero groups count
+        as part of the receptor, exactly as in
+        ``molecular_docking.strip_receptor_pdb``. Pass the same values to both
+        or the box will be built for a structure that was not docked.
+        """
         try:
             # Reseed per call. This object is a module-level singleton, so a
             # generator seeded only in __init__ keeps advancing its state
@@ -116,7 +149,12 @@ class RealBindingSiteDetection:
                 return []
                 
             # Perform real geometric cavity detection
-            binding_sites = self._geometric_cavity_detection(structure, pdb_id)
+            # Resolved here so detection and receptor preparation agree on
+            # what counts as protein.
+            keep_set, _ = cofactors.resolve_keep_set(keep_hetero, drop_hetero)
+            binding_sites = self._geometric_cavity_detection(
+                structure, pdb_id, keep_set
+            )
             return binding_sites
             
         except Exception as e:
@@ -161,7 +199,9 @@ class RealBindingSiteDetection:
             logger.error(f"Structure parsing error: {str(e)}")
             return None
     
-    def _geometric_cavity_detection(self, structure, pdb_id: str) -> List[Dict[str, Any]]:
+    def _geometric_cavity_detection(
+        self, structure, pdb_id: str, keep_set=frozenset()
+    ) -> List[Dict[str, Any]]:
         """
         Find pockets by burial, using the LIGSITE protein-solvent-protein scan
         (Hendlich 1997; Huang & Schroeder 2006).
@@ -194,7 +234,7 @@ class RealBindingSiteDetection:
 
             for chain in chains:
                 for residue in chain:
-                    if _is_amino_acid(residue):
+                    if _is_receptor_residue(residue, keep_set):
                         for atom in residue:
                             if atom.element.strip().upper() in ("H", "D"):
                                 continue

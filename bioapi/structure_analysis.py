@@ -4,6 +4,8 @@ import requests
 import tempfile
 import os
 from Bio import PDB
+
+import cofactors
 from Bio.PDB import PDBParser, PPBuilder
 from Bio.Data.IUPACData import protein_weights
 import numpy as np
@@ -229,11 +231,21 @@ class StructurePreparation:
                         continue
 
                     if _is_hetero(residue):
+                        # What this group will be to docking. Listing a heme
+                        # as a "ligand" here while receptor preparation keeps
+                        # it as part of the protein told the user two
+                        # different stories about the same atoms; the role is
+                        # decided in one place and reported in both.
+                        resname = residue.get_resname().strip()
+                        cofactor_of = cofactors.describe(resname)
                         ligands.append({
-                            "residue_name": residue.get_resname().strip(),
+                            "residue_name": resname,
                             "chain_id": chain.id,
                             "residue_number": residue.id[1],
                             "num_atoms": len(list(residue)),
+                            "role": "cofactor" if cofactor_of else "ligand_or_additive",
+                            "kept_in_receptor": bool(cofactor_of),
+                            "description": cofactor_of,
                         })
 
                 total_atoms += chain_atoms
@@ -272,6 +284,11 @@ class StructurePreparation:
                 "num_waters": num_waters,
                 "num_ligands": len(ligands),
                 "ligands": ligands,
+                # Split out so the next stage's choice is visible here, where
+                # the user is looking at the structure and can still change it.
+                "cofactors_present": [
+                    lig["residue_name"] for lig in ligands if lig["kept_in_receptor"]
+                ],
                 "molecular_weight": round(molecular_weight, 2),
                 "chain_information": chain_info,
                 "amino_acid_composition": amino_acid_composition,

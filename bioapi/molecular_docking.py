@@ -41,7 +41,7 @@ import os
 import tempfile
 import shutil
 import time
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from dataclasses import dataclass, field
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -49,6 +49,7 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 import numpy as np
 from Bio.Data import PDBData as PDB
 
+import cofactors
 from provenance import build_provenance, hash_text
 
 logger = logging.getLogger(__name__)
@@ -161,7 +162,11 @@ STRUCTURAL_IONS = {
 }
 
 
-def strip_receptor_pdb(pdb_content: str) -> Tuple[str, Dict[str, Any]]:
+def strip_receptor_pdb(
+    pdb_content: str,
+    keep_hetero: Optional[Iterable[str]] = None,
+    drop_hetero: Optional[Iterable[str]] = None,
+) -> Tuple[str, Dict[str, Any]]:
     """
     Remove everything from a PDB that must not be part of the docking receptor.
 
@@ -177,15 +182,37 @@ def strip_receptor_pdb(pdb_content: str) -> Tuple[str, Dict[str, Any]]:
     another ligand, not the protein.
 
     What is kept: amino acids, including modified ones such as
-    selenomethionine, and monatomic ions that are part of the protein's
-    function. What goes: water, and every other hetero group.
+    selenomethionine; monatomic ions that are part of the protein's function;
+    and the cofactors in ``cofactors.COFACTORS``. What goes: water, and every
+    other hetero group.
 
-    Returns the filtered text and a record of what was taken out, so the
-    removal appears in the results rather than happening silently.
+    Cofactors used to go too, and that was wrong. Keeping only monatomic ions
+    removed every polyatomic one, so cytochrome P450cam was docked without its
+    heme — camphor binds on the heme iron, and the receptor had a hole where
+    the catalytic centre belongs. Redocking camphor into 2CPP moved from a top
+    pose 2.86 A out at rank six to 0.52 A at rank one once the heme stayed,
+    and the score from -5.74 to -7.88 kcal/mol. On a structure with no
+    polyatomic cofactor the keep-list changes nothing: 1AQ1 returns the same
+    receptor, the same pocket and the same pose either way.
+
+    Parameters
+    ----------
+    keep_hetero
+        Residue codes to retain beyond the defaults — a cofactor the list does
+        not know, or a water the user has reason to keep.
+    drop_hetero
+        Residue codes to remove even though the defaults keep them, for
+        screening against a cofactor site or working with an apo form.
+
+    Returns the filtered text and a record of what was kept and taken out, so
+    both appear in the results rather than happening silently.
     """
+    keep_set, keep_policy = cofactors.resolve_keep_set(keep_hetero, drop_hetero)
+
     kept_lines = []
     removed_waters = 0
     removed_groups = {}
+    kept_groups = {}
 
     for line in pdb_content.splitlines():
         record = line[:6].strip()
@@ -197,7 +224,9 @@ def strip_receptor_pdb(pdb_content: str) -> Tuple[str, Dict[str, Any]]:
         if record == "HETATM":
             resname = line[17:20].strip().upper()
 
-            if resname in ("HOH", "WAT", "DOD"):
+            # Water is dropped unless the user named it: a conserved bridging
+            # water is sometimes part of the site, and only they know.
+            if resname in ("HOH", "WAT", "DOD") and resname not in keep_set:
                 removed_waters += 1
                 continue
 
@@ -205,6 +234,11 @@ def strip_receptor_pdb(pdb_content: str) -> Tuple[str, Dict[str, Any]]:
             # HETATM but is part of the protein.
             if resname in PDB.protein_letters_3to1_extended or resname in STRUCTURAL_IONS:
                 kept_lines.append(line)
+                continue
+
+            if resname in keep_set:
+                kept_lines.append(line)
+                kept_groups[resname] = kept_groups.get(resname, 0) + 1
                 continue
 
             removed_groups[resname] = removed_groups.get(resname, 0) + 1
@@ -222,7 +256,21 @@ def strip_receptor_pdb(pdb_content: str) -> Tuple[str, Dict[str, Any]]:
         "hetero_groups_removed": removed_groups,
         "atoms_removed": removed_waters + sum(removed_groups.values()),
         "atoms_kept": sum(1 for ln in kept_lines if ln[:6].strip() in ("ATOM", "HETATM")),
+        "cofactors_kept": kept_groups,
+        # What each kept group is, so the results say "heme b" rather than
+        # leaving the reader to look up a three-letter code.
+        "cofactors_identified": {
+            name: cofactors.describe(name) or "kept at the user's request"
+            for name in sorted(kept_groups)
+        },
+        "cofactor_policy": keep_policy,
     }
+
+    if kept_groups:
+        logger.info(
+            "Receptor preparation kept cofactors %s",
+            ", ".join(f"{name} ({n} atoms)" for name, n in sorted(kept_groups.items())),
+        )
 
     if removed_groups:
         logger.info(
@@ -236,14 +284,26 @@ def strip_receptor_pdb(pdb_content: str) -> Tuple[str, Dict[str, Any]]:
     return "\n".join(kept_lines) + "\n", summary
 
 
-def prepare_receptor_pdbqt(pdb_content: str, work_dir: str) -> Tuple[str, Dict[str, Any]]:
-    """Convert PDB content to PDBQT receptor file using Open Babel."""
+def prepare_receptor_pdbqt(
+    pdb_content: str,
+    work_dir: str,
+    keep_hetero: Optional[Iterable[str]] = None,
+    drop_hetero: Optional[Iterable[str]] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """Convert PDB content to PDBQT receptor file using Open Babel.
+
+    ``keep_hetero`` and ``drop_hetero`` are passed to
+    :func:`strip_receptor_pdb`; see there for what they do. Open Babel types
+    the cofactors that survive: on 2CPP the heme iron comes through as an
+    AutoDock ``Fe`` atom, which Vina accepts, and the porphyrin as aromatic
+    carbon.
+    """
     from openbabel import openbabel as ob
 
     pdb_path = os.path.join(work_dir, "receptor.pdb")
     pdbqt_path = os.path.join(work_dir, "receptor.pdbqt")
 
-    cleaned_pdb, strip_summary = strip_receptor_pdb(pdb_content)
+    cleaned_pdb, strip_summary = strip_receptor_pdb(pdb_content, keep_hetero, drop_hetero)
 
     if strip_summary["atoms_kept"] == 0:
         raise RuntimeError(
@@ -791,6 +851,8 @@ class VinaDockingEngine:
         binding_site: dict,
         compounds: List[Dict[str, Any]],
         max_compounds: int = 50,
+        keep_hetero: Optional[Iterable[str]] = None,
+        drop_hetero: Optional[Iterable[str]] = None,
     ) -> Dict[str, Any]:
         """
         Dock a batch of compounds against a protein binding site.
@@ -805,6 +867,9 @@ class VinaDockingEngine:
             Each dict must have 'name' and 'smiles' keys.
         max_compounds : int
             Maximum compounds to dock.
+        keep_hetero, drop_hetero : list of str or None
+            Hetero groups to retain or remove beyond the cofactor defaults.
+            See :func:`strip_receptor_pdb`.
 
         Returns
         -------
@@ -821,7 +886,9 @@ class VinaDockingEngine:
         try:
             # Step 1: Prepare receptor (once for all compounds)
             logger.info("Preparing receptor PDBQT...")
-            receptor_path, receptor_prep = prepare_receptor_pdbqt(pdb_content, work_dir)
+            receptor_path, receptor_prep = prepare_receptor_pdbqt(
+                pdb_content, work_dir, keep_hetero, drop_hetero
+            )
 
             # Step 2: Compute docking box from binding site
             docking_config = compute_vina_box(binding_site)
@@ -1121,14 +1188,22 @@ class VinaDockingEngine:
                         "ligand_ionisation": "neutral",
                         "force_field": "MMFF94",
                         "max_compounds": max_compounds,
+                        # Which hetero groups stayed in the receptor. A run
+                        # that kept a heme and one that did not are different
+                        # experiments and must not share a provenance hash.
+                        "cofactors_kept": receptor_prep.get("cofactors_kept", {}),
+                        "cofactor_policy": receptor_prep.get("cofactor_policy", {}),
                     },
                     inputs={
                         # Both the file as supplied and the receptor actually
                         # docked against: the second is what produced the
                         # scores, and the two differ by everything stripped.
                         "receptor_pdb_as_supplied": hash_text(pdb_content),
+                        # The same keep-list the receptor was built with, so
+                        # this hash is of what Vina actually saw and not of a
+                        # differently stripped structure.
                         "receptor_pdb_docked": hash_text(
-                            strip_receptor_pdb(pdb_content)[0]
+                            strip_receptor_pdb(pdb_content, keep_hetero, drop_hetero)[0]
                         ),
                         "compounds": hash_text(
                             "\n".join(sorted(c.get("smiles", "") for c in compounds))

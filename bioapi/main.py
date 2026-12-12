@@ -51,6 +51,12 @@ class StructureRequest(BaseModel):
 class BindingAnalysisRequest(BaseModel):
     pdb_id: str
     structure_data: Optional[str] = None
+    # Passed through to detection so a cofactor counts as receptor when
+    # burial is measured. Send the same values here and to docking: a pocket
+    # found in one structure and a box built for another is how a run ends up
+    # aiming at a cofactor it has already deleted.
+    keep_hetero: Optional[List[str]] = None
+    drop_hetero: Optional[List[str]] = None
 
 class AnalysisResponse(BaseModel):
     success: bool
@@ -125,7 +131,12 @@ async def analyze_binding_sites(request: BindingAnalysisRequest):
     try:
         logger.info(f"Analyzing binding sites for PDB ID: {request.pdb_id}")
 
-        results = binding_detector.detect_binding_sites(request.pdb_id, request.structure_data)
+        results = binding_detector.detect_binding_sites(
+            request.pdb_id,
+            request.structure_data,
+            keep_hetero=request.keep_hetero,
+            drop_hetero=request.drop_hetero,
+        )
 
         if not results:
             raise HTTPException(status_code=400, detail="Failed to analyze binding sites")
@@ -176,7 +187,12 @@ async def detect_binding_sites(request: BindingAnalysisRequest):
     try:
         logger.info(f"Binding site detection for PDB ID: {request.pdb_id}")
 
-        results = binding_detector.detect_binding_sites(request.pdb_id, request.structure_data)
+        results = binding_detector.detect_binding_sites(
+            request.pdb_id,
+            request.structure_data,
+            keep_hetero=request.keep_hetero,
+            drop_hetero=request.drop_hetero,
+        )
 
         provenance = build_provenance(
             method="ligsite_psp_cavity_detection",
@@ -222,7 +238,12 @@ async def analyze_workflow_binding_sites(workflow_id: str, request: BindingAnaly
     try:
         logger.info(f"Analyzing binding sites for workflow {workflow_id} with PDB ID: {request.pdb_id}")
 
-        results = binding_detector.detect_binding_sites(request.pdb_id, request.structure_data)
+        results = binding_detector.detect_binding_sites(
+            request.pdb_id,
+            request.structure_data,
+            keep_hetero=request.keep_hetero,
+            drop_hetero=request.drop_hetero,
+        )
 
         if not results:
             raise HTTPException(status_code=400, detail="Failed to analyze binding sites")
@@ -472,6 +493,11 @@ class VinaDockingRequest(BaseModel):
     compound_library: Optional[str] = "fda_approved"
     max_compounds: Optional[int] = 50
     custom_compounds: Optional[List[Dict[str, Any]]] = None
+    # Which hetero groups belong in the receptor. The defaults keep catalytic
+    # cofactors (see cofactors.COFACTORS) and drop everything else; these two
+    # let the caller correct that per target, which no automatic rule can do.
+    keep_hetero: Optional[List[str]] = None
+    drop_hetero: Optional[List[str]] = None
 
 @app.post("/api/v1/screening/vina-docking")
 async def vina_docking(request: VinaDockingRequest):
@@ -521,6 +547,8 @@ async def vina_docking(request: VinaDockingRequest):
             binding_site=request.binding_site,
             compounds=compounds,
             max_compounds=request.max_compounds or 50,
+            keep_hetero=request.keep_hetero,
+            drop_hetero=request.drop_hetero,
         )
 
         logger.info(

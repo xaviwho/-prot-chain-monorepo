@@ -12,6 +12,21 @@ export async function GET(request, { params }) {
 
     const pdbId = id.toUpperCase();
 
+    /*
+      Which hetero groups count as receptor. This is a GET, so they arrive as
+      comma-separated query parameters: ?keep_hetero=HEM&drop_hetero=NAD.
+
+      Detection has to see the same receptor docking will. A cofactor counted
+      as empty space makes the pocket swallow its volume: on 2CPP the top
+      pocket is 1561 cubic angstrom with the heme ignored and 839 with it
+      treated as receptor, and the smaller one is the real pocket. Send the
+      same values to the screening route.
+    */
+    const asList = (value) =>
+      value ? value.split(',').map((s) => s.trim()).filter(Boolean) : null;
+    const keepHetero = asList(request.nextUrl.searchParams.get('keep_hetero'));
+    const dropHetero = asList(request.nextUrl.searchParams.get('drop_hetero'));
+
     try {
 
         // Step 1: Fetch PDB file from RCSB
@@ -33,9 +48,11 @@ export async function GET(request, { params }) {
             headers: {
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ 
+            body: JSON.stringify({
                 pdb_id: pdbId,
-                structure_data: pdbFile
+                structure_data: pdbFile,
+                keep_hetero: keepHetero,
+                drop_hetero: dropHetero
             }),
         });
 

@@ -90,6 +90,20 @@ export async function POST(request, { params }) {
     const compoundRangeEnd = requestBody.compound_range_end;     // 1-based, inclusive
 
     /*
+      Which hetero groups belong in the receptor.
+
+      Receptor preparation keeps catalytic cofactors by default and drops
+      everything else. It used to drop all of them, which docked cytochrome
+      P450cam without its heme — camphor binds on the heme iron, so the
+      receptor had a hole where the chemistry belongs. No automatic rule gets
+      this right for every target, so the caller can correct it both ways:
+      keep_hetero adds a group, drop_hetero removes one the defaults keep
+      (for screening against the cofactor site itself, or an apo form).
+    */
+    const keepHetero = Array.isArray(requestBody.keep_hetero) ? requestBody.keep_hetero : null;
+    const dropHetero = Array.isArray(requestBody.drop_hetero) ? requestBody.drop_hetero : null;
+
+    /*
       Which pocket to dock into.
 
       This used to take binding_sites[0] with the comment that they are sorted
@@ -187,6 +201,8 @@ export async function POST(request, { params }) {
       compound_library: compoundLibrary,
       max_compounds: maxCompounds,
       custom_compounds: customCompounds,
+      keep_hetero: keepHetero,
+      drop_hetero: dropHetero,
     });
 
     // Use Node http module to avoid undici headers timeout on long-running docking
@@ -261,6 +277,9 @@ export async function POST(request, { params }) {
       docking_failures: screeningData.docking_failures,
       exhaustiveness: screeningData.exhaustiveness,
       ligand_preparation: screeningData.ligand_preparation,
+      // What stayed in the receptor. Reported so a reader can see that the
+      // heme was kept rather than having to trust that it was.
+      receptor_preparation: screeningData.receptor_preparation,
       blockchain: blockchainResult,
     });
 

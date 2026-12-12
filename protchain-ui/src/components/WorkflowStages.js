@@ -49,6 +49,26 @@ export default function WorkflowStages({
   // array index.
   const [bindingSites, setBindingSites] = useState([]);
   const [siteIndex, setSiteIndex] = useState(0);
+
+  /*
+    Which hetero groups belong in the receptor.
+
+    Preparation keeps catalytic cofactors and drops the rest. That default is
+    right more often than not, but no rule gets it right for every target:
+    keeping an NAD blocks the site in an NAD-competitive campaign, and a
+    conserved bridging water is sometimes part of the pocket. Both are
+    comma-separated PDB residue codes, empty meaning "use the defaults".
+  */
+  const [keepHetero, setKeepHetero] = useState('');
+  const [dropHetero, setDropHetero] = useState('');
+
+  const asCodeList = (value) => {
+    const codes = value
+      .split(',')
+      .map((code) => code.trim().toUpperCase())
+      .filter(Boolean);
+    return codes.length ? codes : undefined;
+  };
   // Molecule range selection for large compound libraries
   const [rangeStart, setRangeStart] = useState(1);
   const [rangeEnd, setRangeEnd] = useState(500);
@@ -364,6 +384,8 @@ export default function WorkflowStages({
           max_compounds: compoundSource === 'custom' ? (rangeEnd - rangeStart + 1) : 50,
           docking_method: dockingMethod,
           binding_site_index: siteIndex,
+          keep_hetero: asCodeList(keepHetero),
+          drop_hetero: asCodeList(dropHetero),
           compound_range_start: compoundSource === 'custom' ? rangeStart : undefined,
           compound_range_end: compoundSource === 'custom' ? rangeEnd : undefined,
         }),
@@ -703,6 +725,54 @@ export default function WorkflowStages({
                 </p>
               </div>
             )}
+
+            <details className="rounded border border-hairline-strong px-3 py-2">
+              <summary className="text-[13px] font-semibold cursor-pointer">
+                Receptor contents
+              </summary>
+              <p className="mt-2 text-[12.5px] text-ink-muted leading-relaxed">
+                Water, buffer and the inhibitor the structure was solved with are
+                removed. Catalytic cofactors &mdash; heme, FAD, NAD, PLP, iron&ndash;sulfur
+                clusters and the like &mdash; are kept, because the enzyme cannot work
+                without them. Docking cytochrome P450cam without its heme put the top
+                camphor pose 2.9&nbsp;&Aring; out at rank six; keeping it gives
+                0.5&nbsp;&Aring; at rank one.
+              </p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="keep-hetero" className="block text-[12.5px] font-semibold mb-1">
+                    Also keep
+                  </label>
+                  <input
+                    id="keep-hetero"
+                    type="text"
+                    value={keepHetero}
+                    onChange={(e) => setKeepHetero(e.target.value)}
+                    placeholder="e.g. HOH, XYZ"
+                    className="w-full rounded border border-hairline-strong bg-surface px-3 py-2 text-[13.5px] min-h-[44px]"
+                  />
+                  <p className="mt-1 text-[12px] text-ink-muted">
+                    A cofactor the list does not know, or a conserved bridging water.
+                  </p>
+                </div>
+                <div>
+                  <label htmlFor="drop-hetero" className="block text-[12.5px] font-semibold mb-1">
+                    Remove anyway
+                  </label>
+                  <input
+                    id="drop-hetero"
+                    type="text"
+                    value={dropHetero}
+                    onChange={(e) => setDropHetero(e.target.value)}
+                    placeholder="e.g. NAD"
+                    className="w-full rounded border border-hairline-strong bg-surface px-3 py-2 text-[13.5px] min-h-[44px]"
+                  />
+                  <p className="mt-1 text-[12px] text-ink-muted">
+                    For screening against the cofactor site itself, or an apo form.
+                  </p>
+                </div>
+              </div>
+            </details>
 
             <div>
               <p className="text-[13px] font-semibold mb-2">Compound library</p>

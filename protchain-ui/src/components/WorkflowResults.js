@@ -2315,6 +2315,91 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
           </Box>
         </Paper>
 
+        {/* Receptor Preparation: what was kept, and what was taken out */}
+        {isVinaDocking && data.receptor_preparation && (
+          <Accordion sx={{ mb: 3, borderRadius: 2, '&:before': { display: 'none' } }} defaultExpanded={false}>
+            <AccordionSummary expandIcon={<ExpandMore />} sx={{ borderRadius: 2 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                <Typography variant="subtitle1" fontWeight="bold">Receptor Preparation</Typography>
+                {Object.keys(data.receptor_preparation.cofactors_kept || {}).length > 0 && (
+                  <Chip
+                    label={`${Object.keys(data.receptor_preparation.cofactors_kept).join(', ')} kept`}
+                    size="small"
+                    color="success"
+                    variant="outlined"
+                  />
+                )}
+                <Chip
+                  label={`${data.receptor_preparation.atoms_kept} atoms docked against`}
+                  size="small"
+                  variant="outlined"
+                />
+              </Box>
+            </AccordionSummary>
+            <AccordionDetails>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                A PDB entry is a crystallography record, not a docking target. The
+                inhibitor it was solved with, the ordered water and the buffer are
+                removed; the protein and its catalytic cofactors stay. Which is which
+                changes the answer, so it is listed rather than assumed.
+              </Typography>
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 4, mb: 2 }}>
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Atoms in receptor</Typography>
+                  <Typography variant="body1" fontWeight="bold">{data.receptor_preparation.atoms_kept}</Typography>
+                </Box>
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Waters removed</Typography>
+                  <Typography variant="body1" fontWeight="bold">{data.receptor_preparation.waters_removed}</Typography>
+                </Box>
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Other atoms removed</Typography>
+                  <Typography variant="body1" fontWeight="bold">{data.receptor_preparation.atoms_removed}</Typography>
+                </Box>
+              </Box>
+
+              {Object.keys(data.receptor_preparation.cofactors_identified || {}).length > 0 && (
+                <Box sx={{ mb: 2 }}>
+                  <Typography variant="subtitle2" fontWeight="bold" sx={{ mb: 0.5 }}>
+                    Kept as part of the protein
+                  </Typography>
+                  {Object.entries(data.receptor_preparation.cofactors_identified).map(([code, what]) => (
+                    <Typography key={code} variant="body2" color="text.secondary">
+                      <strong>{code}</strong> &mdash; {what}
+                      {data.receptor_preparation.cofactors_kept?.[code]
+                        ? ` (${data.receptor_preparation.cofactors_kept[code]} atoms)`
+                        : ''}
+                    </Typography>
+                  ))}
+                </Box>
+              )}
+
+              {Object.keys(data.receptor_preparation.hetero_groups_removed || {}).length > 0 && (
+                <Box sx={{ mb: 2 }}>
+                  <Typography variant="subtitle2" fontWeight="bold" sx={{ mb: 0.5 }}>
+                    Removed before docking
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    {Object.entries(data.receptor_preparation.hetero_groups_removed)
+                      .map(([code, n]) => `${code} (${n})`)
+                      .join(', ')}
+                  </Typography>
+                </Box>
+              )}
+
+              {data.receptor_preparation.cofactor_policy?.policy === 'user_modified' && (
+                <Alert severity="info" sx={{ mt: 1 }}>
+                  Cofactor handling was changed for this run.
+                  {data.receptor_preparation.cofactor_policy.user_kept?.length > 0 &&
+                    ` Kept on request: ${data.receptor_preparation.cofactor_policy.user_kept.join(', ')}.`}
+                  {data.receptor_preparation.cofactor_policy.user_dropped?.length > 0 &&
+                    ` Removed on request: ${data.receptor_preparation.cofactor_policy.user_dropped.join(', ')}.`}
+                </Alert>
+              )}
+            </AccordionDetails>
+          </Accordion>
+        )}
+
         {/* Ligand Preparation Details */}
         {isVinaDocking && data.ligand_preparation && (
           <Accordion sx={{ mb: 3, borderRadius: 2, '&:before': { display: 'none' } }} defaultExpanded={false}>
@@ -2340,8 +2425,10 @@ function WorkflowResults({ results, stage, activeTab = 0, workflow = null, onPro
             <AccordionDetails>
               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 4, mb: 2 }}>
                 <Box>
-                  <Typography variant="caption" color="text.secondary">Protonation pH</Typography>
-                  <Typography variant="body1" fontWeight="bold">{data.ligand_preparation.protonation_pH}</Typography>
+                  <Typography variant="caption" color="text.secondary">Ligand ionisation</Typography>
+                  <Typography variant="body1" fontWeight="bold">
+                    {data.ligand_preparation.ligand_ionisation || 'neutral'}
+                  </Typography>
                 </Box>
                 <Box>
                   <Typography variant="caption" color="text.secondary">Conformers per Ligand</Typography>

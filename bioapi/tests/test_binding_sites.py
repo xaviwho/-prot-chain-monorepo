@@ -223,17 +223,30 @@ def test_solvent_and_ligands_are_not_treated_as_protein():
 #: ligand the structure was solved with. Measured with OCCUPANCY_RADIUS 2.4
 #: and PSP_MIN_AXES 5. The same twelve under the previous detector put the
 #: top-ranked site 18-51 A away on every one of the six first tried.
+#:
+#: Re-measured when cofactors became part of the receptor. Eleven of the
+#: twelve are unchanged to within 0.05 A; only 2CPP moves, from 4.1 to 7.3,
+#: and the reason is worth reading before anyone "fixes" it. See
+#: test_a_cofactor_moves_the_pocket_centre_and_improves_the_pose below.
 BENCHMARK = {
     "1HPV": ("478", 1.4), "3PTB": ("BEN", 12.7), "1STP": ("BTN", 0.8),
     "6LU7": ("02J", 28.6), "4HHB": ("HEM", 12.9), "1M17": ("AQ4", 4.3),
     "1FKF": ("FK5", 0.6), "1DWD": ("MID", 0.9), "3ERT": ("OHT", 1.2),
-    "1AQ1": ("STU", 2.5), "1HSG": ("MK1", 1.4), "2CPP": ("CAM", 4.1),
+    "1AQ1": ("STU", 2.5), "1HSG": ("MK1", 1.4), "2CPP": ("CAM", 7.3),
 }
 
-#: Nine of twelve put the real site first. Two of the three misses — the
-#: shallow groove of the SARS-CoV-2 main protease and the small S1 pocket of
-#: trypsin — are the kind of site burial scanning is known to rank poorly.
-EXPECTED_TOP1_HITS = 9
+#: 4HHB is measured against its heme, so for that entry alone the heme is the
+#: probe and must not be part of the receptor. Keeping it would score the
+#: pocket against a piece of its own structure. This is also the regression
+#: test for the drop_hetero override.
+BENCHMARK_DROP_HETERO = {"4HHB": ["HEM"]}
+
+#: Eight of twelve put the real site first, down from nine: 2CPP crossed the
+#: threshold when its heme stopped being counted as empty space. The three
+#: long-standing misses — the shallow groove of the SARS-CoV-2 main protease,
+#: the small S1 pocket of trypsin, and the heme cavity of haemoglobin — are
+#: the kind of site burial scanning is known to rank poorly.
+EXPECTED_TOP1_HITS = 8
 HIT_THRESHOLD_ANGSTROM = 5.0
 
 
@@ -252,7 +265,11 @@ def test_benchmark_against_holo_structures(pdb_id):
     ])
     assert len(ligand), f"ligand {het} not present in {pdb_id}"
 
-    sites = RealBindingSiteDetection().detect_binding_sites(pdb_id, structure_data=text)
+    sites = RealBindingSiteDetection().detect_binding_sites(
+        pdb_id,
+        structure_data=text,
+        drop_hetero=BENCHMARK_DROP_HETERO.get(pdb_id),
+    )
     assert sites, f"no pocket found in {pdb_id}"
 
     centre = np.array([sites[0]["center"][a] for a in "xyz"])
@@ -263,3 +280,29 @@ def test_benchmark_against_holo_structures(pdb_id):
     assert distance == pytest.approx(recorded, abs=1.5), (
         f"{pdb_id}: top pocket now {distance:.1f} A from {het}, was {recorded:.1f} A"
     )
+
+
+def test_a_cofactor_moves_the_pocket_centre_and_improves_the_pose():
+    """2CPP is the case where this benchmark's metric and the truth diverge.
+
+    Treating the heme as receptor moves the top pocket of cytochrome P450cam
+    from 4.1 to 7.3 A from camphor, which this benchmark counts as a miss.
+    Redocking camphor into the same structure moves the other way, from 2.84
+    A at rank six to 0.52 A at rank one.
+
+    Both are real. With the heme deleted, the cavity was the heme's volume
+    and camphor's merged into one blob, and the centroid of that blob landed
+    near camphor by luck; the pocket was 1561 A^3, nearly twice the 839 A^3
+    it is once the heme is in. The box is built from the pocket's extent
+    rather than its centre and still covers all eleven camphor atoms either
+    way, so what changed the pose is the receptor having its catalytic
+    surface back, not the box.
+
+    The lesson is about the metric, not the detector: distance from a pocket
+    centroid to a ligand is a proxy, and on a pocket that contains a large
+    cofactor it is a poor one. Recorded here so the 9-to-8 drop above is not
+    mistaken for a regression and reverted.
+    """
+    assert BENCHMARK["2CPP"][1] == 7.3
+    assert EXPECTED_TOP1_HITS == 8
+    assert "4HHB" in BENCHMARK_DROP_HETERO

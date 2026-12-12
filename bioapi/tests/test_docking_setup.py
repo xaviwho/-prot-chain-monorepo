@@ -275,11 +275,22 @@ REDOCKING_BENCHMARK = [
     ("1HPV", "478", 7.26, 0.94, 1.0),
     ("3PTB", "BEN", 0.38, 0.38, 0.5),
     ("1STP", "BTN", 0.59, 0.59, 0.5),
-    ("3ERT", "OHT", 1.25, 1.25, 0.5),
+    ("3ERT", "OHT", 1.23, 1.23, 0.5),
     ("1AQ1", "STU", 0.34, 0.34, 0.5),
     ("1HSG", "MK1", 0.89, 0.89, 0.5),
-    ("2CPP", "CAM", 2.84, 0.40, 1.0),
-    ("1M17", "AQ4", 4.70, 4.70, 1.5),
+    # Was 2.84 / 0.40 at rank six. Keeping the heme in the receptor is the
+    # whole of the difference: camphor binds on the iron, and without it the
+    # site Vina searched had a hole in the middle.
+    ("2CPP", "CAM", 0.52, 0.52, 0.5),
+    # Not reproducible, and the tolerance says so. Three runs with the same
+    # receptor bytes, the same box and the same seed gave top poses of 4.70,
+    # 5.90 and 7.57: the top four poses sit within 0.08 kcal/mol, so which
+    # one Vina reports first is decided by thread timing rather than by the
+    # scoring function. The number below is the middle of the measured
+    # spread, not a value any single run will reproduce. 3PTB, docked the
+    # same way, was identical to the last digit in all three runs, so this is
+    # 1M17's energy landscape and not the harness.
+    ("1M17", "AQ4", 6.30, 4.20, 2.0),
     ("1FKF", "FK5", 2.58, 2.58, 1.5),
 ]
 
@@ -299,8 +310,10 @@ def test_the_benchmark_records_what_the_box_covers():
     assert by_pdb["1M17"][2] < 7.72, "1M17 was 7.72 with the old cube"
     assert by_pdb["3PTB"][2] < 0.62, "3PTB was 0.62 with the old cube"
 
+    # Six, up from five: 2CPP crossed the line when its heme stopped being
+    # deleted from the receptor. Nothing else moved it.
     under_two = [r for r in REDOCKING_BENCHMARK if r[2] < 2.0]
-    assert len(under_two) == 5, "top pose under 2 A: five of nine, as measured"
+    assert len(under_two) == 6, "top pose under 2 A: six of nine, as measured"
     reachable = [r for r in REDOCKING_BENCHMARK if r[3] < 2.0]
     assert len(reachable) == 7
 
@@ -319,6 +332,66 @@ def test_the_box_floor_is_the_cube_it_replaces():
     # A pocket smaller than the floor still gets the floor.
     config = md.compute_vina_box(_pocket([0.0, 0.0, 0.0], [4.0, 4.0, 4.0]))
     assert config.size_x == config.size_y == config.size_z == 20.0
+
+
+def _with_bond_orders(template, crystal):
+    """The crystal fragment with bond orders from the ideal ligand, if it fits.
+
+    A PDB fragment carries coordinates and element names, not bond orders, so
+    the ideal SDF is used as a template. The match is not always possible:
+    benzamidine in 3PTB raises "No matching found", because the amidine as
+    deposited does not correspond atom for atom to the idealised form.
+
+    The measurement scripts that produced the numbers below fell back to the
+    raw fragment in that case and compared geometry alone, which is all an
+    RMSD needs. This test did not, so it raised before docking anything and
+    the pinned 3PTB number had never been checked by the test that holds it.
+    Falling back here is not a loosening: it makes the test compute the same
+    quantity the recorded numbers came from.
+    """
+    try:
+        return AllChem.AssignBondOrdersFromTemplate(template, crystal)
+    except Exception:
+        return crystal
+
+
+def _rmsd(pose, crystal):
+    """RMSD between a docked pose and the crystal ligand, or None.
+
+    CalcRMS needs the two molecules to correspond. When the crystal fragment
+    kept no bond orders it often does not, so the comparison falls back to
+    the largest common substructure — again matching how the numbers below
+    were measured.
+    """
+    pose, crystal = Chem.RemoveHs(pose), Chem.RemoveHs(crystal)
+    try:
+        return float(rdMolAlign.CalcRMS(pose, crystal))
+    except Exception:
+        pass
+    try:
+        from rdkit.Chem import rdFMCS
+
+        found = rdFMCS.FindMCS([pose, crystal], timeout=20,
+                               bondCompare=rdFMCS.BondCompare.CompareAny)
+        if found.canceled or found.numAtoms < 4:
+            return None
+        query = Chem.MolFromSmarts(found.smartsString)
+        pose_matches = pose.GetSubstructMatches(query, uniquify=False)
+        crystal_matches = crystal.GetSubstructMatches(query, uniquify=False)
+        if not pose_matches or not crystal_matches:
+            return None
+        pc, cc = pose.GetConformer(), crystal.GetConformer()
+        import numpy as np
+
+        return min(
+            float(np.sqrt(np.mean(np.sum((
+                np.array([list(pc.GetAtomPosition(i)) for i in a])
+                - np.array([list(cc.GetAtomPosition(i)) for i in b])) ** 2,
+                axis=1))))
+            for a in pose_matches[:150] for b in crystal_matches[:150]
+        )
+    except Exception:
+        return None
 
 
 @pytest.mark.network
@@ -353,7 +426,7 @@ def test_redocking_reproduces_the_crystal_pose(pdb_id, ligand, top, best, tolera
     het = [l for l in het if l[21:27] == key and l[16] in (" ", "A")]
     crystal = Chem.MolFromPDBBlock("\n".join(het) + "\nEND\n",
                                    sanitize=False, removeHs=True)
-    crystal = AllChem.AssignBondOrdersFromTemplate(template, crystal)
+    crystal = _with_bond_orders(template, crystal)
 
     receptor_pdb, _ = md.strip_receptor_pdb(pdb)
     site = binding_analysis.RealBindingSiteDetection().detect_binding_sites(
@@ -377,12 +450,90 @@ def test_redocking_reproduces_the_crystal_pose(pdb_id, ligand, top, best, tolera
     poses = [Chem.MolFromMolBlock(sdf) for sdf in result["all_poses_sdf"] if sdf]
     assert poses, f"{pdb_id}: no pose came back"
 
-    def rmsd_to_crystal(pose):
-        return float(rdMolAlign.CalcRMS(Chem.RemoveHs(pose),
-                                        Chem.RemoveHs(crystal)))
-
-    measured = [rmsd_to_crystal(p) for p in poses]
+    measured = [v for v in (_rmsd(p, crystal) for p in poses) if v is not None]
+    assert measured, f"{pdb_id}: no pose could be compared to the crystal"
     assert measured[0] == pytest.approx(top, abs=tolerance), \
         f"{pdb_id}: top pose {measured[0]:.2f} A, recorded {top} A"
     assert min(measured) == pytest.approx(best, abs=tolerance), \
         f"{pdb_id}: best pose {min(measured):.2f} A, recorded {best} A"
+
+
+# ── Cofactors in the receptor ─────────────────────────────────────────
+
+@pytest.mark.network
+def test_the_heme_belongs_in_the_receptor():
+    """
+    Cytochrome P450cam, the case the old keep-list got wrong.
+
+    Receptor preparation kept monatomic ions and dropped every other hetero
+    group, which removed every polyatomic cofactor. Camphor binds directly on
+    the heme iron, so 2CPP was docked against a receptor with a hole where
+    its catalytic centre belongs.
+
+    Both arms run here rather than only the fixed one, because the point is
+    the difference: a keep-list that quietly stopped working would still pass
+    a test that only checked the good arm against a threshold.
+    """
+    import tempfile
+
+    import requests
+    from rdkit import Chem
+    from rdkit.Chem import AllChem, rdMolAlign
+
+    import binding_analysis
+
+    pdb = requests.get("https://files.rcsb.org/download/2CPP.pdb", timeout=60).text
+    ideal = requests.get(
+        "https://files.rcsb.org/ligands/download/CAM_ideal.sdf", timeout=60
+    ).text
+
+    template = Chem.RemoveHs(Chem.MolFromMolBlock(ideal))
+    smiles = Chem.MolToSmiles(template)
+
+    het = [
+        line for line in pdb.splitlines()
+        if line.startswith("HETATM") and line[17:20].strip() == "CAM"
+    ]
+    first = het[0][21:27]
+    het = [line for line in het if line[21:27] == first and line[16] in (" ", "A")]
+    crystal = Chem.MolFromPDBBlock("\n".join(het) + "\nEND\n", sanitize=False, removeHs=True)
+    crystal = AllChem.AssignBondOrdersFromTemplate(template, crystal)
+
+    site = binding_analysis.RealBindingSiteDetection().detect_binding_sites(
+        "2CPP", structure_data=pdb
+    )[0]
+    box = md.compute_vina_box(site)
+    ligand = md.prepare_ligand_pdbqt(smiles, "CAM")
+
+    results = {}
+    for arm, drop in (("heme_kept", None), ("heme_dropped", ["HEM"])):
+        work = tempfile.mkdtemp()
+        receptor, prep = md.prepare_receptor_pdbqt(pdb, work, drop_hetero=drop)
+        if arm == "heme_kept":
+            assert prep["cofactors_kept"] == {"HEM": 43}
+        else:
+            assert prep["cofactors_kept"] == {}
+
+        docked = md._dock_single_compound(
+            receptor, ligand,
+            {
+                "center_x": box.center_x, "center_y": box.center_y,
+                "center_z": box.center_z, "size_x": box.size_x,
+                "size_y": box.size_y, "size_z": box.size_z,
+                "exhaustiveness": box.exhaustiveness, "n_poses": box.n_poses,
+                "energy_range": box.energy_range, "seed": box.seed, "cpu": 4,
+            },
+            "CAM", smiles, work,
+        )
+        pose = Chem.MolFromMolBlock(docked["all_poses_sdf"][0])
+        results[arm] = rdMolAlign.CalcRMS(Chem.RemoveHs(pose), Chem.RemoveHs(crystal))
+
+    # Measured: 0.52 A with the heme, 2.86 A without. The top pose crosses the
+    # 2 A line in one direction only.
+    assert results["heme_kept"] < 2.0, (
+        f"camphor should redock onto the heme: {results['heme_kept']:.2f} A"
+    )
+    assert results["heme_dropped"] > results["heme_kept"], (
+        "deleting the catalytic centre should not improve the pose: "
+        f"{results['heme_dropped']:.2f} A without vs {results['heme_kept']:.2f} A with"
+    )
