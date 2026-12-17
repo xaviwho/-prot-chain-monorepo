@@ -14,16 +14,28 @@ in molecular_docking.py.
 
 Two things about it are worth knowing before reading a result:
 
-  - Its weights are not fitted. There is no activity data in this system to
-    fit them to, so they are declared in SCORE_WEIGHTS and returned with every
-    result, alongside how much each term actually varied over the compounds
-    screened. A term with no spread contributed nothing and its weight was
-    spent on nothing.
+  - It enriches weakly, and the figure is measured rather than asserted.
+    Against 1050 ChEMBL actives and 3000 decoys over seven targets, mean ROC
+    AUC is 0.711 and the top 1% is 2.4 times richer in actives than random.
+    That is triage, not evidence of binding.
 
-  - One term, the hydrophobic match, carries most of the ordering: its rank
-    correlation with the final score measures 0.83 to 0.91 depending on the
-    pocket. The ranking is largely a ranking by how close a compound's carbon
-    content is to the pocket's hydrophobic residue fraction.
+  - Only one of its five terms works. Measured alone, the hydrogen-bond term
+    scores 0.711; shape, electrostatic, hydrophobic and Lipinski score 0.404,
+    0.462, 0.516 and 0.410, where 0.5 is no information and below 0.5 is
+    backwards. The weights now reflect that: hbond carries the ranking and the
+    other four carry zero. They are still computed and reported, because a
+    term visibly doing nothing is more useful than a term quietly doing
+    nothing.
+
+  - The weights before this were a guess, and the guess was worse than random:
+    mean AUC 0.433, and an enrichment factor of 0.19 in the top 1%, meaning the
+    compounds it promoted were five times poorer in actives than picking at
+    random. Anything built on top of that ranking was built on noise.
+
+  - What remains is partly confounded. The hbond term counts donors and
+    acceptors, and this benchmark's actives are larger and more polyfunctional
+    than its decoys, so some of the separation is size. See SCORE_WEIGHTS and
+    VALIDATION.
 
 Every compound here is pinned to a PubChem CID and an InChIKey, and every
 descriptor is computed from the structure by the same function that handles
@@ -228,15 +240,71 @@ NO_INFORMATION_SCORE = 0.5
 # as much, which is what an unbounded product would say.
 CHARGE_SCALE = 2.0
 
-# How the terms are combined. These are not fitted to activity data — there is
-# none in this system to fit them to — so they are stated here and reported
-# with every result rather than buried in an expression.
+# How the terms are combined. These are now set from a measurement rather than
+# declared, and the measurement is in tests/test_screening_enrichment.py
+# against tests/data/screening_benchmark.json.gz: 1050 actives from ChEMBL at
+# pChEMBL >= 7 across seven targets, 3000 random ChEMBL decoys, and the pocket
+# of each target found by this pipeline's own detector.
+#
+# The previous weights -- shape 0.30, electrostatic 0.20, hydrophobic 0.20,
+# hbond 0.15, lipinski 0.15 -- were a guess, and the guess was worse than
+# random. Mean ROC AUC over the seven targets was 0.433, and the enrichment
+# factor in the top 1% was 0.19: the compounds this stage promoted were five
+# times POORER in actives than picking at random. Two targets were inverted
+# outright, FKBP12 at AUC 0.129 and the estrogen receptor at 0.223.
+#
+# What each term is worth, measured alone, averaged over the seven targets
+# (0.5 means the term carries no information, below 0.5 means it is backwards):
+#
+#     shape           0.404     constant on 3 of the 7 pockets
+#     electrostatic   0.462     constant whenever the pocket's net charge is 0
+#     hydrophobic     0.516     range 0.14 to 0.74, no consistent direction
+#     hbond           0.711     above 0.52 on every target
+#     lipinski        0.410     potent compounds break Rule-of-5 more often
+#
+# shape carried the largest weight and had zero spread on three of the seven
+# pockets: a compound smaller than the cavity scores 1.0, and most cavities
+# are larger than most compounds, so the term returned 1.0 for everything and
+# 30% of the weight was spent on a constant. Where it did vary it was
+# backwards, because a grid-scanned cavity does not bound the size of the
+# ligand that binds it.
+#
+# Fitting all five weights by leave-one-target-out logistic regression, with
+# the weights constrained to be non-negative, puts 0.988 on hbond and
+# essentially zero on everything else, and scores no better than hbond alone.
+# So the honest combination is hbond alone. The other four terms are still
+# computed and still reported in term_statistics, because seeing that a term
+# did nothing is worth more than not computing it.
 SCORE_WEIGHTS = {
-    "shape": 0.30,
-    "electrostatic": 0.20,
-    "hydrophobic": 0.20,
-    "hbond": 0.15,
-    "lipinski": 0.15,
+    "shape": 0.0,
+    "electrostatic": 0.0,
+    "hydrophobic": 0.0,
+    "hbond": 1.0,
+    "lipinski": 0.0,
+}
+
+#: What the weights above were measured to be worth. Reported with every
+#: result, so a reader can see how much to trust the ranking without having to
+#: find this file. Held-out means the target was not used to choose the
+#: weights.
+VALIDATION = {
+    "benchmark": "ChEMBL actives (pChEMBL >= 7) vs random ChEMBL decoys",
+    "targets": 7,
+    "actives": 1050,
+    "decoys": 3000,
+    "mean_roc_auc": 0.711,
+    "mean_enrichment_factor_1pct": 2.39,
+    "previous_weights_mean_roc_auc": 0.433,
+    "previous_weights_enrichment_factor_1pct": 0.19,
+    "caveat": (
+        "Modest and partly confounded. The one informative term counts "
+        "hydrogen-bond donors and acceptors, and the actives in this "
+        "benchmark are larger and more polyfunctional than the decoys "
+        "(8.0-11.6 donors+acceptors against 5.3-8.0), so some of the "
+        "separation is molecular size rather than complementarity to this "
+        "pocket. Treat the ranking as weak triage, not as evidence of "
+        "binding, and dock before believing anything."
+    ),
 }
 
 _BREAKDOWN_TO_TERM = {
@@ -400,9 +468,11 @@ class VirtualScreener:
                 "TPSA) to summary descriptors of the pocket (volume, residue "
                 "composition, hydrophobicity). It does NOT use the 3D receptor "
                 "structure, does not generate poses, and does not estimate binding "
-                "free energy. Its weights are not fitted to activity data — there is "
-                "none in this system to fit them to — so they are reported with the "
-                "result, along with how much each term actually varied. Use it to "
+                "free energy. Its weights are set from a measurement on 1050 ChEMBL "
+                "actives and 3000 decoys over seven targets, reported in `validation` "
+                "with every result: mean ROC AUC 0.711, enrichment factor 2.4 in the "
+                "top 1%. Four of its five terms measured at or below chance and now "
+                "carry zero weight; they are still computed and reported. Use it to "
                 "narrow a library before docking; use the Vina docking stage for "
                 "structure-based scoring."
             ),
@@ -428,6 +498,10 @@ class VirtualScreener:
             # basic ones, which is most of them. Reported rather than left for
             # the reader to assume.
             "scoring_weights": dict(SCORE_WEIGHTS),
+            # How much the ranking above is worth, measured. Carried with the
+            # result so nobody has to go looking for it, and so a stored run
+            # records the enrichment claimed at the time it was made.
+            "validation": dict(VALIDATION),
             "term_statistics": term_statistics,
             # These are descriptor-based proxies, not physical interaction terms:
             # e.g. "shape" compares ligand MW to pocket volume, it does not
