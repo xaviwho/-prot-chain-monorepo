@@ -442,7 +442,7 @@ async def virtual_screening(request: VirtualScreeningRequest):
             binding_site=request.binding_site,
             pdb_content=request.pdb_content,
             compound_library=request.compound_library or "fda_approved",
-            max_compounds=request.max_compounds or 50,
+            max_compounds=request.max_compounds or 100,
             custom_compounds=request.custom_compounds,
         )
 
@@ -491,7 +491,10 @@ class VinaDockingRequest(BaseModel):
     binding_site: Dict[str, Any]
     pdb_content: str
     compound_library: Optional[str] = "fda_approved"
-    max_compounds: Optional[int] = 50
+    # Above the size of every built-in library: fda_approved is 41 compounds,
+    # fragments 15, combined 56. The old default of 50 silently dropped the
+    # last 6 of the combined library, chosen by their position in the file.
+    max_compounds: Optional[int] = 100
     custom_compounds: Optional[List[Dict[str, Any]]] = None
     # Which hetero groups belong in the receptor. The defaults keep catalytic
     # cofactors (see cofactors.COFACTORS) and drop everything else; these two
@@ -546,7 +549,7 @@ async def vina_docking(request: VinaDockingRequest):
             pdb_content=request.pdb_content,
             binding_site=request.binding_site,
             compounds=compounds,
-            max_compounds=request.max_compounds or 50,
+            max_compounds=request.max_compounds or 100,
             keep_hetero=request.keep_hetero,
             drop_hetero=request.drop_hetero,
         )

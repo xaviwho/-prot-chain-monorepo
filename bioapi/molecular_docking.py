@@ -878,7 +878,21 @@ class VinaDockingEngine:
         self.check_dependencies()
         t_start = time.time()
 
+        # Truncation is a scientific decision, not a formatting one: whatever
+        # falls past the cap is never docked and cannot appear in the results,
+        # and the compounds kept are the ones that happened to come first in
+        # the library or in the uploaded file. That is selection by file order.
+        # It is recorded here and reported, so a run that only looked at part
+        # of a library says so.
+        submitted = len(compounds)
         compounds = compounds[:max_compounds]
+        dropped = submitted - len(compounds)
+        if dropped:
+            logger.warning(
+                "Docking only %d of %d compounds: %d were dropped by "
+                "max_compounds=%d, in the order they arrived.",
+                len(compounds), submitted, dropped, max_compounds,
+            )
         logger.info(f"Starting Vina batch docking: {len(compounds)} compounds, {self.max_workers} workers")
 
         work_dir = tempfile.mkdtemp(prefix="vina_docking_")
@@ -1223,6 +1237,16 @@ class VinaDockingEngine:
                 ),
                 "top_compounds": top_compounds,
                 "compounds_screened": len(compounds),
+                "compounds_submitted": submitted,
+                # How many never reached Vina because of max_compounds, and
+                # how they were chosen. Zero is the answer worth having.
+                "compounds_dropped_by_limit": dropped,
+                "compound_selection": (
+                    "all submitted compounds were docked" if not dropped else
+                    f"the first {len(compounds)} of {submitted} compounds, in the "
+                    f"order supplied; {dropped} were never docked. Order is the "
+                    f"library's or the uploaded file's, not a ranking."
+                ),
                 "compounds_docked": len(successful),
                 "hits_found": len([
                     c for c in top_compounds

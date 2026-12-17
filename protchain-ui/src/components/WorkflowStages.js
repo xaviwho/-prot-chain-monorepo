@@ -41,7 +41,13 @@ export default function WorkflowStages({
   const [customCompoundsReady, setCustomCompoundsReady] = useState(false);
   const [compoundCount, setCompoundCount] = useState(0);
   // Docking method: "physics" (fast scoring) or "vina" (real Vina docking)
-  const [dockingMethod, setDockingMethod] = useState('physics');
+  // Docking is the screening path. The descriptor prefilter is still
+  // reachable on the API for triage, but it is not offered here as an
+  // equal choice: measured against 1050 ChEMBL actives it reaches ROC AUC
+  // 0.711, where docking reproduces the crystal pose within 2 A on six of
+  // nine known complexes. Offering them side by side invited a user to
+  // pick the weaker answer with nothing on screen to say it was weaker.
+  const [dockingMethod, setDockingMethod] = useState('vina');
   const [compoundWarnings, setCompoundWarnings] = useState([]);
   // Which detected pocket to dock into. Rank one is the default because it is
   // the best single guess, but on twelve structures solved with a ligand it is
@@ -579,10 +585,6 @@ export default function WorkflowStages({
     { value: 'custom', label: 'Upload your own' },
   ];
 
-  const DOCKING_METHODS = [
-    { value: 'physics', label: 'Fast scoring' },
-    { value: 'vina', label: 'Full docking' },
-  ];
 
   const renderBlockchainRecord = (stage) => {
     const stageData = workflowData?.blockchainByStage?.[stage.id];
@@ -675,25 +677,13 @@ export default function WorkflowStages({
         {stage.id === 'virtual_screening' && isActive && !isDone && (
           <div className="mb-4 space-y-4">
             <div>
-              <p className="text-[13px] font-semibold mb-2">Docking method</p>
-              <ToggleGroup
-                label="Docking method"
-                value={dockingMethod}
-                onChange={setDockingMethod}
-                options={DOCKING_METHODS}
-              />
-              {dockingMethod === 'vina' && (
-                <p className="mt-2 text-[12.5px] text-ink-muted leading-relaxed">
-                  Full docking searches for 3D poses rather than scoring a fixed one. It is the
-                  more faithful of the two and takes roughly 5–10 minutes on the FDA library.
-                </p>
-              )}
-              {dockingMethod === 'physics' && (
-                <p className="mt-2 text-[12.5px] text-ink-muted leading-relaxed">
-                  Fast scoring ranks compounds without searching for a pose. Useful for triage,
-                  not for a binding claim.
-                </p>
-              )}
+              <p className="text-[13px] font-semibold mb-2">Docking</p>
+              <p className="mt-2 text-[12.5px] text-ink-muted leading-relaxed">
+                AutoDock Vina searches for a 3D pose in the selected pocket. On nine
+                complexes solved with their ligand it places the top pose within 2 Å of
+                the crystal position in six, and within 2 Å at some rank in seven. It
+                takes roughly 5–10 minutes on the FDA library.
+              </p>
             </div>
 
             {bindingSites.length > 0 && (

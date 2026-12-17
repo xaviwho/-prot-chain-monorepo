@@ -84,8 +84,10 @@ export async function POST(request, { params }) {
     // Get request parameters
     const requestBody = await request.json();
     const compoundLibrary = requestBody.compound_library || 'fda_approved';
-    const maxCompounds = requestBody.max_compounds || 50;
-    const dockingMethod = requestBody.docking_method || 'physics'; // "physics" or "vina"
+    // Above every built-in library (combined is 56), so a default run docks
+    // the whole library instead of its first 50 entries by file order.
+    const maxCompounds = requestBody.max_compounds || 100;
+    const dockingMethod = requestBody.docking_method || 'vina'; // "vina" docks; "physics" is the descriptor prefilter, kept for triage
     const compoundRangeStart = requestBody.compound_range_start; // 1-based
     const compoundRangeEnd = requestBody.compound_range_end;     // 1-based, inclusive
 
