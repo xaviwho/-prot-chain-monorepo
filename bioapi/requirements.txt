@@ -1,3 +1,9 @@
+# Every version here is exact. The numbers recorded in tests/ -- redocking
+# RMSDs, pocket volumes, Vina scores -- are measurements, and a measurement
+# without the instrument that produced it is not reproducible. A range such as
+# vina>=1.2.5 means a build on a clean cache resolves whatever PyPI serves
+# that day, and the recorded numbers then describe a toolchain nobody is
+# running.
 fastapi==0.104.1
 uvicorn==0.24.0
 pydantic==2.5.0
@@ -7,15 +13,27 @@ scipy==1.11.4
 biopython==1.81
 python-multipart==0.0.6
 scikit-learn==1.3.2
-rdkit
-vina>=1.2.5
-meeko>=0.5.0
-gemmi
-openbabel-wheel>=3.1.1
-# OpenMM ecosystem — installed via conda-forge in Dockerfile.prod:
-#   openmm>=8.1
-#   openmmforcefields>=0.13.0
-#   openff-toolkit>=0.16.0
-#   ambertools>=23.0
-#   parmed>=4.2.0
-#   pdbfixer
+
+# The docking toolchain. These three decide every number in
+# tests/test_docking_setup.py.
+vina==1.2.7
+meeko==0.8.0
+openbabel-wheel==3.1.1.23
+
+# Installed by conda in Dockerfile.prod and pinned there, not here.
+#
+# rdkit and gemmi used to be listed above as pip requirements. They were never
+# installed by pip: the mamba layer pulls them in as dependencies of
+# openff-toolkit and ambertools, so pip found them already present and did
+# nothing. The entries looked like pins and controlled nothing. Both are now
+# named with versions in the mamba install, which is what actually decides
+# them.
+#
+#   rdkit==2026.09.3
+#   gemmi==0.7.5
+#   openmm==8.6.1
+#   openmmforcefields==0.16.0
+#   openff-toolkit==0.18.0
+#   ambertools==26.0
+#   parmed==4.3.1
+#   pdbfixer==1.12
