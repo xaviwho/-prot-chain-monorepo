@@ -824,6 +824,42 @@ def _dock_single_compound(
 # Batch docking orchestrator
 # ---------------------------------------------------------------------------
 
+#: What this stage does on structures nobody chose. The nine complexes in
+#: tests/test_docking_setup.py are the classic docking validation cases and
+#: the top pose lands within 2 A on six of them; that figure describes those
+#: nine, not the pipeline. Measured instead on 60 structures drawn by rule
+#: from the 37,961 RCSB entries meeting stated criteria, with the 12 already
+#: used here removed, the same production path places the top pose within 2 A
+#: on 7 of the 36 that produced a pose at all.
+#:
+#: The record is tests/data/blind_redocking.json and the breakdown is in
+#: tests/test_blind_generalisation.py. Reported with every docking result,
+#: because a user deserves the number measured on structures like theirs
+#: rather than the number measured on the examples.
+BLIND_VALIDATION = {
+    "benchmark": "60 structures sampled by rule from RCSB, none used in development",
+    "attempted": 60,
+    "produced_a_pose": 36,
+    "top_pose_under_2A": 7,
+    "best_pose_under_2A": 8,
+    "median_top_pose_rmsd_angstrom": 13.7,
+    "curated_nine_top_pose_under_2A": 6,
+    "where_it_fails": (
+        "Of 38 structures with a usable ligand, the box built from the "
+        "top-ranked pocket covered the ligand in 17. In 16 no detected pocket "
+        "covered it at all, and in 5 a pocket that did was ranked below one "
+        "that did not. Where the box was right, 7 of 17 redocked under 2 A. "
+        "So cavity detection is the larger limit and pose search the second; "
+        "re-ranking the pockets found could reach at most 22 of 38."
+    ),
+    "read_this_as": (
+        "A pose from this stage is a hypothesis to test, not a result. On a "
+        "target resembling the curated nine it is far better than this "
+        "number; on an arbitrary structure this is the number."
+    ),
+}
+
+
 class VinaDockingEngine:
     """Orchestrates parallel batch docking with AutoDock Vina."""
 
@@ -1248,6 +1284,10 @@ class VinaDockingEngine:
                     f"library's or the uploaded file's, not a ranking."
                 ),
                 "compounds_docked": len(successful),
+                # What this stage is measured to do on structures nobody
+                # picked. Carried with the result so a stored run records the
+                # accuracy claimed at the time it was made.
+                "validation": dict(BLIND_VALIDATION),
                 "hits_found": len([
                     c for c in top_compounds
                     if c["vina_score_kcal"] <= HIT_SCORE_KCAL
