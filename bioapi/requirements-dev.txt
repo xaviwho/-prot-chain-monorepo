@@ -1,0 +1,10 @@
+# Test-only dependencies. Kept apart from requirements.txt and installed in a
+# later layer so that editing this file cannot invalidate the cached layer that
+# installs rdkit, vina, meeko and openbabel. Those four are unpinned upstream,
+# so a busted cache would silently re-resolve them and every benchmark number
+# recorded in tests/ would then describe a different toolchain.
+#
+# pytest was previously installed by hand inside the running container and was
+# lost the first time the image was rebuilt, which took the whole suite with
+# it. It belongs in the image.
+pytest==9.2.0

@@ -35,6 +35,13 @@ RUN mamba install -y -n base \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Test dependencies go in their own later layer, so editing them cannot
+# invalidate the layer above. rdkit, vina, meeko and openbabel are unpinned
+# there; re-resolving them would change the toolchain the recorded benchmark
+# numbers were measured against.
+COPY requirements-dev.txt .
+RUN pip install --no-cache-dir -r requirements-dev.txt
+
 # Copy application code
 COPY . .
 
